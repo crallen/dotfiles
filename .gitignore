@@ -40,3 +40,5 @@ antigravity/.gemini/*
 antigravity/.gemini/config/*
 !antigravity/.gemini/config/AGENTS.md
 !antigravity/.gemini/config/skills
+!antigravity/.gemini/config/hooks.json
+!antigravity/.gemini/config/hooks

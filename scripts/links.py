@@ -47,6 +47,8 @@ FIXED: list[tuple[str, str]] = [
     ("codex/.codex/AGENTS.md",             f"../../{SUITE}/platforms/codex/AGENTS.md"),
     ("antigravity/.gemini/config/AGENTS.md", f"../../../{SUITE}/platforms/antigravity/AGENTS.md"),
     ("antigravity/.gemini/config/skills",    f"../../../{SUITE}/platforms/antigravity/skills"),
+    ("antigravity/.gemini/config/hooks.json", f"../../../{SUITE}/platforms/antigravity/hooks.json"),
+    ("antigravity/.gemini/config/hooks",     f"../../../{SUITE}/platforms/antigravity/hooks"),
 ]
 
 SETTINGS = "claude/.claude/settings.json"

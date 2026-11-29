@@ -86,6 +86,8 @@ The Antigravity global config (`~/.gemini/config/`):
   guidelines without duplicating the skill table
 - `skills/` — symlink into [agent-suite](https://github.com/crallen/agent-suite); edit
   skills there
+- `hooks.json` and `hooks/` — global `PreToolUse` guards mirroring Claude's secret-file
+  deny list and Markdown file-tree check across Antigravity CLI, ACP, and App
 
 `make install` creates `~/.gemini/config` before stowing so GNU Stow links per entry
 rather than folding `~/.gemini` into the repo. Runtime files (`config.json`,

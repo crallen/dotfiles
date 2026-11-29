@@ -52,6 +52,8 @@ The harness packages hold symlinks into it rather than real files:
 |---|---|
 | `antigravity/.gemini/config/AGENTS.md` | `agent-suite/platforms/antigravity/AGENTS.md` |
 | `antigravity/.gemini/config/skills` | `agent-suite/platforms/antigravity/skills` |
+| `antigravity/.gemini/config/hooks.json` | `agent-suite/platforms/antigravity/hooks.json` |
+| `antigravity/.gemini/config/hooks` | `agent-suite/platforms/antigravity/hooks` |
 | `claude/.claude/agents` | `agent-suite/platforms/claude/agents` |
 | `claude/.claude/skills` | `agent-suite/skills` |
 | `claude/.claude/commands` | `agent-suite/platforms/claude/commands` |

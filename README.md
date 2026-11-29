@@ -9,6 +9,7 @@ mirror their path under `~`.
 
 | Package | Configures |
 |---|---|
+| `antigravity` | Antigravity (`~/.gemini/config/`); its `AGENTS.md` and skills link into `agent-suite/` |
 | `claude` | Claude Code; its agents, skills, and commands link into `agent-suite/` |
 | `codex` | Codex's `AGENTS.md` and skills, all linked into `agent-suite/` |
 | `ghostty` | Ghostty terminal |
@@ -25,6 +26,7 @@ mirror their path under `~`.
 ## Requirements
 
 - GNU Stow
+- Antigravity (`agy`, for the `antigravity` package)
 - Claude Code (for the `claude` package)
 - Codex (for the `codex` package)
 - Starship (for the `starship` package)
@@ -32,7 +34,7 @@ mirror their path under `~`.
 - Neovim (for the `neovim` package)
 - Ghostty (for the `ghostty` package)
 - For `t3code`: npx on PATH for the first install; a systemd user session (Linux)
-  or launchd (macOS); the agent CLIs (`claude`, `codex`) on the PATH of the shell
+  or launchd (macOS); the agent CLIs (`claude`, `codex`, `agy`) on the PATH of the shell
   that runs `make`
 - tmux (for the `tmux` package)
 - zsh (for the `zsh` package); optionally fzf, zsh-autosuggestions, and
@@ -58,12 +60,14 @@ per line). It is gitignored — it describes the machine, not the repo — and a
 machine without one gets every package.
 
 `agent-suite/` is a submodule, not a Stow package — it is never stowed directly. The
-`claude` and `opencode` packages symlink into it, so the suite must be checked out
+`antigravity`, `claude`, `codex`, and `opencode` packages symlink into it, so the suite must be checked out
 before stowing or those links dangle.
 
 Because `.stowrc` sets `--target=~`, this will symlink:
 
+- `antigravity/.gemini/config/*` → `~/.gemini/config/*`
 - `claude/.claude/*` → `~/.claude/*`
+- `codex/.codex/*` → `~/.codex/*`
 - `ghostty/.config/ghostty/*` → `~/.config/ghostty/*`
 - `neovim/.config/nvim/*` → `~/.config/nvim/*`
 - `opencode/.config/opencode/*` → `~/.config/opencode/*`
@@ -72,6 +76,20 @@ Because `.stowrc` sets `--target=~`, this will symlink:
 - `zsh/.zshenv`, `zsh/.zshrc` → `~/.zshenv`, `~/.zshrc`
 
 ## What lives here
+
+### `antigravity`
+
+The Antigravity global config (`~/.gemini/config/`):
+
+- `AGENTS.md` — Antigravity's index of the suite; the harness injects skill descriptions
+  from frontmatter automatically, so the index carries how it works, workflows, and
+  guidelines without duplicating the skill table
+- `skills/` — symlink into [agent-suite](https://github.com/crallen/agent-suite); edit
+  skills there
+
+`make install` creates `~/.gemini/config` before stowing so GNU Stow links per entry
+rather than folding `~/.gemini` into the repo. Runtime files (`config.json`,
+`mcp_config.json`, `antigravity-cli/settings.json`) stay unmanaged.
 
 ### `claude`
 
@@ -254,7 +272,7 @@ The agent suite's attribution lives with the suite, in
 - This repo is optimized for my own workflow, so documentation is intentionally practical rather than exhaustive.
 - Editing an already-symlinked file is live — reload the affected app, nothing else.
 - Adding, deleting, or renaming a file in a package needs `stow --restow <package>`.
-- Suite content is the exception: skills and commands reach `claude` and `opencode`
+- Suite content is the exception: skills and commands reach `antigravity`, `claude`, and `opencode`
   through a single whole-directory link, so anything added upstream is already live.
   `codex` links each skill individually, so a newly shared one needs `make relink`.
 

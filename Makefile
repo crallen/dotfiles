@@ -10,7 +10,7 @@
 # no such file get everything. Override for a single run with `make PACKAGES=...`.
 # t3code is not a stow package: selecting it installs T3 Code's own background
 # service (see t3-service), so STOW_PKGS leaves it out.
-ALL       := claude codex ghostty neovim opencode starship t3code tmux zsh
+ALL       := antigravity claude codex ghostty neovim opencode starship t3code tmux zsh
 PACKAGES  ?= $(shell cat packages.local 2>/dev/null || echo $(ALL))
 STOW_PKGS := $(filter-out t3code,$(PACKAGES))
 SUITE     := agent-suite
@@ -18,8 +18,8 @@ SUITE     := agent-suite
 # The packages holding links into the suite. Adding a top-level entry to one of
 # these (a commands/ directory, a codex skill) needs a restow before it reaches
 # ~, because stow links per entry wherever a real directory already sits at the
-# target. Restowing one already stowed is a no-op, so relink covers all three.
-SUITE_PKGS := claude codex opencode
+# target. Restowing one already stowed is a no-op, so relink covers all four.
+SUITE_PKGS := antigravity claude codex opencode
 
 # Claude's settings.json is gitignored — it records which plugins and marketplaces
 # this machine enables, and a private marketplace path does not belong in a public
@@ -47,6 +47,8 @@ install: ## Check out the submodule, seed settings and secrets, wire hooks, stow
 	@$(MAKE) --no-print-directory seed-settings
 	@$(MAKE) --no-print-directory seed-secrets
 	@$(MAKE) --no-print-directory hooks
+	@# Keep ~/.gemini/config a real directory so stow never folds ~/.gemini into the repo.
+	@case " $(STOW_PKGS) " in *" antigravity "*) mkdir -p "$(HOME)/.gemini/config" ;; esac
 	@failed=""; for p in $(STOW_PKGS); do \
 	  if stow "$$p" 2>/dev/null; then echo "  stowed    $$p"; \
 	  else echo "  CONFLICT  $$p"; failed="$$failed $$p"; fi; \
@@ -147,14 +149,14 @@ update: ## Pull the latest agent-suite, relink, and show the pointer to commit
 
 status: ## Show which packages are stowed, and which this machine skips
 	@for p in $(ALL); do \
-	  case " $(PACKAGES) " in *" $$p "*) ;; *) printf "  %-10s %s\n" "$$p" "skipped here"; continue ;; esac; \
+	  case " $(PACKAGES) " in *" $$p "*) ;; *) printf "  %-12s %s\n" "$$p" "skipped here"; continue ;; esac; \
 	  if [ "$$p" = t3code ]; then \
 	    s=$$("$(T3)" service status 2>/dev/null | sed -n 's/^ *Status: //p'); \
-	    printf "  %-10s service %s\n" "$$p" "$${s:-unknown (no t3 launcher)}"; continue; \
+	    printf "  %-12s service %s\n" "$$p" "$${s:-unknown (no t3 launcher)}"; continue; \
 	  fi; \
 	  out=$$(stow -n -v "$$p" 2>&1); \
 	  if echo "$$out" | grep -q 'WARNING! stowing'; then s="conflict"; \
 	  elif echo "$$out" | grep -q '^LINK:'; then s="not stowed"; \
 	  else s="stowed"; fi; \
-	  printf "  %-10s %s\n" "$$p" "$$s"; \
+	  printf "  %-12s %s\n" "$$p" "$$s"; \
 	done

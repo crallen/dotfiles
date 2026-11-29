@@ -31,3 +31,12 @@ codex/.codex/*
 !codex/.codex/AGENTS.md
 !codex/.codex/skills/
 codex/.codex/skills/.system/
+
+# Antigravity runtime state if ~/.gemini or ~/.gemini/config is ever folded by stow.
+# make install creates ~/.gemini/config first so stow links per entry, and these rules
+# guard against credentials or runtime files ever landing in the package.
+antigravity/.gemini/*
+!antigravity/.gemini/config/
+antigravity/.gemini/config/*
+!antigravity/.gemini/config/AGENTS.md
+!antigravity/.gemini/config/skills

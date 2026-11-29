@@ -10,6 +10,7 @@ symlinks its contents into `~`.
 
 | Package | Symlinks to |
 |---|---|
+| `antigravity/.gemini/config/*` | `~/.gemini/config/*` |
 | `claude/.claude/*` | `~/.claude/*` |
 | `codex/.codex/AGENTS.md` | `~/.codex/AGENTS.md` |
 | `codex/.codex/skills/*` | `~/.codex/skills/*` |
@@ -45,10 +46,12 @@ started by t3's launcher cannot update itself from a remote client.
 
 The agents, skills, and commands live in
 [agent-suite](https://github.com/crallen/agent-suite), checked out at `agent-suite/`.
-The two harness packages hold symlinks into it rather than real files:
+The harness packages hold symlinks into it rather than real files:
 
 | Package path | Submodule target |
 |---|---|
+| `antigravity/.gemini/config/AGENTS.md` | `agent-suite/platforms/antigravity/AGENTS.md` |
+| `antigravity/.gemini/config/skills` | `agent-suite/platforms/antigravity/skills` |
 | `claude/.claude/agents` | `agent-suite/platforms/claude/agents` |
 | `claude/.claude/skills` | `agent-suite/skills` |
 | `claude/.claude/commands` | `agent-suite/platforms/claude/commands` |
@@ -68,12 +71,12 @@ whole, because `~/.codex/skills` is Codex's own directory: it holds the bundled
 `.system` skills. Stow descends into it and adds the suite's skills alongside them.
 That also means a newly shared skill needs `make relink` before Codex sees it —
 restow alone is not enough, because the package has no link to that skill yet.
-The claude and opencode packages need nothing, their whole directory being one link.
+The claude, opencode, and antigravity packages need nothing, their whole directory being one link.
 
-Adding a new top-level entry to one of those packages is the other case: `~/.claude`
-and `~/.config/opencode` are real directories the harness owns, so stow links each
+Adding a new top-level entry to one of those packages is the other case: `~/.claude`,
+`~/.config/opencode`, and `~/.gemini/config` are real directories the harness owns, so stow links each
 entry separately and a brand-new one (`commands`, when it was added) does not exist
-under `~` until a restow creates it. `make relink` restows all three for that reason.
+under `~` until a restow creates it. `make relink` restows all four for that reason.
 
 **Changes to an agent, skill, or command belong in the submodule**, not here. Follow
 `agent-suite/README.md` for its sync and validation rules; its own CI enforces them.
@@ -120,14 +123,14 @@ files and private keys goes with it. Run the copy by hand only outside `make ins
 
 ```sh
 make check    # every suite link resolves, then the suite's own validator
-make relink   # repair the links and restow claude, codex, opencode
+make relink   # repair the links and restow antigravity, claude, codex, opencode
 ```
 
 `make check` covers something neither repo's own tooling can. The suite's
 `validate-config.py` runs inside the submodule and cannot see this repo, so a skill
 shared to codex upstream can pass every check there while never reaching Codex,
 because the `codex` package has no matching link. `scripts/links.py` owns that
-manifest — the seven whole-directory links plus one per codex skill — and `--relink`
+manifest — the fixed whole-directory and index links plus one per codex skill — and `--relink`
 repairs anything missing, wrong, or stale.
 
 `make check` also verifies `claude/.claude/settings.json` exists and carries every

@@ -4,8 +4,8 @@
 The packages hold no suite content of their own — every agent, skill, command, and
 index document is a symlink into `agent-suite/`. Two shapes exist:
 
-  whole-directory  claude and opencode link a directory (or file) in one hop, so a
-                   skill added upstream is live with no action here
+  whole-directory  claude, opencode, and antigravity link a directory (or file)
+                   in one hop, so a skill added upstream is live with no action here
   per-skill        codex links each skill individually, because ~/.codex/skills is
                    Codex's own directory and holds its bundled .system set
 
@@ -45,6 +45,8 @@ FIXED: list[tuple[str, str]] = [
     ("opencode/.config/opencode/skills",   f"../../../{SUITE}/platforms/opencode/skills"),
     ("opencode/.config/opencode/AGENTS.md", f"../../../{SUITE}/platforms/opencode/AGENTS.md"),
     ("codex/.codex/AGENTS.md",             f"../../{SUITE}/platforms/codex/AGENTS.md"),
+    ("antigravity/.gemini/config/AGENTS.md", f"../../../{SUITE}/platforms/antigravity/AGENTS.md"),
+    ("antigravity/.gemini/config/skills",    f"../../../{SUITE}/platforms/antigravity/skills"),
 ]
 
 SETTINGS = "claude/.claude/settings.json"
@@ -118,15 +120,16 @@ def check_live(quiet: bool, codex_probe: str | None) -> None:
     """
     home = Path.home()
     probes = [
-        ("claude",   home / ".claude/skills"),
-        ("opencode", home / ".config/opencode/skills"),
+        ("antigravity", home / ".gemini/config/skills"),
+        ("claude",      home / ".claude/skills"),
+        ("opencode",    home / ".config/opencode/skills"),
     ]
     if codex_probe:
         probes.append(("codex", home / ".codex/skills" / codex_probe))
     for pkg, path in probes:
         if not path.exists() and not path.is_symlink():
             if not quiet:
-                print(f"  --    {pkg:<10} not stowed")
+                print(f"  --    {pkg:<12} not stowed")
             continue
         target = path.resolve()
         if not target.exists():
@@ -134,7 +137,7 @@ def check_live(quiet: bool, codex_probe: str | None) -> None:
         elif ROOT not in target.parents and target != ROOT:
             fail(f"~/{path.relative_to(home)} resolves outside the repo -> {target}")
         elif not quiet:
-            print(f"  ok    {pkg:<10} ~/{path.relative_to(home)} -> {target.relative_to(ROOT)}")
+            print(f"  ok    {pkg:<12} ~/{path.relative_to(home)} -> {target.relative_to(ROOT)}")
 
 
 def hook_commands(settings: dict) -> set[tuple[str, str, str]]:
@@ -158,7 +161,7 @@ def check_settings(quiet: bool) -> None:
     """
     if not (Path.home() / ".claude/skills").exists():
         if not quiet:
-            print("  --    settings   claude not stowed")
+            print("  --    settings     claude not stowed")
         return
     live, seed = ROOT / SETTINGS, ROOT / SETTINGS_SEED
     if not live.is_file():
@@ -181,7 +184,7 @@ def check_settings(quiet: bool) -> None:
         fail(f"{SETTINGS}: {event} hook for {matcher!r} from the suite example is absent "
              f"or differs; copy it from {SETTINGS_SEED}")
     if not missing and not missing_hooks and not quiet:
-        print(f"  ok    settings   {SETTINGS} carries all {len(seed_deny)} example deny rules "
+        print(f"  ok    settings     {SETTINGS} carries all {len(seed_deny)} example deny rules "
               f"and {len(seed_hooks)} example hook{'' if len(seed_hooks) == 1 else 's'}")
 
 

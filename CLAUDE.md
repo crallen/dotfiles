@@ -43,7 +43,7 @@ started by t3's launcher cannot update itself from a remote client.
 
 ## The agent suite is a submodule
 
-The agents, skills, and commands live in
+The agents and skills live in
 [agent-suite](https://github.com/crallen/agent-suite), checked out at `agent-suite/`.
 The harness packages hold symlinks into it rather than real files:
 
@@ -55,7 +55,6 @@ The harness packages hold symlinks into it rather than real files:
 | `antigravity/.gemini/config/hooks` | `agent-suite/platforms/antigravity/hooks` |
 | `claude/.claude/agents` | `agent-suite/platforms/claude/agents` |
 | `claude/.claude/skills` | `agent-suite/skills` |
-| `claude/.claude/commands` | `agent-suite/platforms/claude/commands` |
 | `claude/.claude/CLAUDE.md` | `agent-suite/platforms/claude/CLAUDE.md` |
 | `codex/.codex/AGENTS.md` | `agent-suite/platforms/codex/AGENTS.md` |
 | `codex/.codex/skills/<name>` | `agent-suite/platforms/codex/skills/<name>` |
@@ -72,10 +71,10 @@ The claude and antigravity packages need nothing, their whole directory being on
 
 Adding a new top-level entry to one of those packages is the other case: `~/.claude`
 and `~/.gemini/config` are real directories the harness owns, so stow links each
-entry separately and a brand-new one (`commands`, when it was added) does not exist
+entry separately and a brand-new one does not exist
 under `~` until a restow creates it. `make relink` restows all three for that reason.
 
-**Changes to an agent, skill, or command belong in the submodule**, not here. Follow
+**Changes to an agent or skill belong in the submodule**, not here. Follow
 `agent-suite/README.md` for its sync and validation rules; its own CI enforces them.
 Editing a suite file is live immediately, same as any other symlinked file. Persisting
 it takes a pull request in the suite, then a pointer bump here once it merges:

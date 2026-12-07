@@ -10,7 +10,7 @@ mirror their path under `~`.
 | Package | Configures |
 |---|---|
 | `antigravity` | Antigravity (`~/.gemini/config/`); its `AGENTS.md` and skills link into `agent-suite/` |
-| `claude` | Claude Code; its agents, skills, and commands link into `agent-suite/` |
+| `claude` | Claude Code; its agents and skills link into `agent-suite/` |
 | `codex` | Codex's `AGENTS.md` and skills, all linked into `agent-suite/` |
 | `ghostty` | Ghostty terminal |
 | `neovim` | Neovim, LazyVim-based |
@@ -18,7 +18,7 @@ mirror their path under `~`.
 | `tmux` | tmux |
 | `zsh` | zsh environment and interactive shell; `.zsh_secrets.example` seeds `~/.zsh_secrets` and is not stowed |
 
-`agent-suite/` is a git submodule holding the agents, skills, and commands. The
+`agent-suite/` is a git submodule holding the agents and skills. The
 `Makefile` drives install, check, relink, update, and status, and
 `scripts/links.py` owns the manifest of links into the submodule.
 
@@ -94,7 +94,7 @@ rather than folding `~/.gemini` into the repo. Runtime files (`config.json`,
 
 The Claude Code config (`~/.claude/`):
 
-- `agents/`, `skills/`, `commands/`, `CLAUDE.md` — symlinks into
+- `agents/`, `skills/`, `CLAUDE.md` — symlinks into
   [agent-suite](https://github.com/crallen/agent-suite); edit them there
 - `output-styles/` — alternate response styles selectable with `/output-style`
 - `settings.json` — Claude Code runtime settings. **Gitignored and machine-local**;
@@ -261,7 +261,7 @@ The agent suite's attribution lives with the suite, in
 - This repo is optimized for my own workflow, so documentation is intentionally practical rather than exhaustive.
 - Editing an already-symlinked file is live — reload the affected app, nothing else.
 - Adding, deleting, or renaming a file in a package needs `stow --restow <package>`.
-- Suite content is the exception: skills and commands reach `antigravity` and `claude`
+- Suite content is the exception: skills reach `antigravity` and `claude`
   through a single whole-directory link, so anything added upstream is already live.
   `codex` links each skill individually, so a newly shared one needs `make relink`.
 

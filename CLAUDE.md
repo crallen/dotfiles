@@ -16,7 +16,6 @@ symlinks its contents into `~`.
 | `codex/.codex/skills/*` | `~/.codex/skills/*` |
 | `ghostty/.config/ghostty/*` | `~/.config/ghostty/*` |
 | `neovim/.config/nvim/*` | `~/.config/nvim/*` |
-| `opencode/.config/opencode/*` | `~/.config/opencode/*` |
 | `starship/.config/starship.toml` | `~/.config/starship.toml` |
 | `tmux/.tmux.conf` | `~/.tmux.conf` |
 | `zsh/.zshenv` | `~/.zshenv` |
@@ -58,10 +57,6 @@ The harness packages hold symlinks into it rather than real files:
 | `claude/.claude/skills` | `agent-suite/skills` |
 | `claude/.claude/commands` | `agent-suite/platforms/claude/commands` |
 | `claude/.claude/CLAUDE.md` | `agent-suite/platforms/claude/CLAUDE.md` |
-| `opencode/.config/opencode/agent` | `agent-suite/platforms/opencode/agent` |
-| `opencode/.config/opencode/commands` | `agent-suite/platforms/opencode/commands` |
-| `opencode/.config/opencode/skills` | `agent-suite/platforms/opencode/skills` |
-| `opencode/.config/opencode/AGENTS.md` | `agent-suite/platforms/opencode/AGENTS.md` |
 | `codex/.codex/AGENTS.md` | `agent-suite/platforms/codex/AGENTS.md` |
 | `codex/.codex/skills/<name>` | `agent-suite/platforms/codex/skills/<name>` |
 
@@ -73,12 +68,12 @@ whole, because `~/.codex/skills` is Codex's own directory: it holds the bundled
 `.system` skills. Stow descends into it and adds the suite's skills alongside them.
 That also means a newly shared skill needs `make relink` before Codex sees it —
 restow alone is not enough, because the package has no link to that skill yet.
-The claude, opencode, and antigravity packages need nothing, their whole directory being one link.
+The claude and antigravity packages need nothing, their whole directory being one link.
 
-Adding a new top-level entry to one of those packages is the other case: `~/.claude`,
-`~/.config/opencode`, and `~/.gemini/config` are real directories the harness owns, so stow links each
+Adding a new top-level entry to one of those packages is the other case: `~/.claude`
+and `~/.gemini/config` are real directories the harness owns, so stow links each
 entry separately and a brand-new one (`commands`, when it was added) does not exist
-under `~` until a restow creates it. `make relink` restows all four for that reason.
+under `~` until a restow creates it. `make relink` restows all three for that reason.
 
 **Changes to an agent, skill, or command belong in the submodule**, not here. Follow
 `agent-suite/README.md` for its sync and validation rules; its own CI enforces them.
@@ -125,7 +120,7 @@ files and private keys goes with it. Run the copy by hand only outside `make ins
 
 ```sh
 make check    # every suite link resolves, then the suite's own validator
-make relink   # repair the links and restow antigravity, claude, codex, opencode
+make relink   # repair the links and restow antigravity, claude, codex
 ```
 
 `make check` covers something neither repo's own tooling can. The suite's

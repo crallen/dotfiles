@@ -4,7 +4,7 @@
 The packages hold no suite content of their own — every agent, skill, command, and
 index document is a symlink into `agent-suite/`. Two shapes exist:
 
-  whole-directory  claude, opencode, and antigravity link a directory (or file)
+  whole-directory  claude and antigravity link a directory (or file)
                    in one hop, so a skill added upstream is live with no action here
   per-skill        codex links each skill individually, because ~/.codex/skills is
                    Codex's own directory and holds its bundled .system set
@@ -40,10 +40,6 @@ FIXED: list[tuple[str, str]] = [
     ("claude/.claude/skills",              f"../../{SUITE}/skills"),
     ("claude/.claude/commands",            f"../../{SUITE}/platforms/claude/commands"),
     ("claude/.claude/CLAUDE.md",           f"../../{SUITE}/platforms/claude/CLAUDE.md"),
-    ("opencode/.config/opencode/agent",    f"../../../{SUITE}/platforms/opencode/agent"),
-    ("opencode/.config/opencode/commands", f"../../../{SUITE}/platforms/opencode/commands"),
-    ("opencode/.config/opencode/skills",   f"../../../{SUITE}/platforms/opencode/skills"),
-    ("opencode/.config/opencode/AGENTS.md", f"../../../{SUITE}/platforms/opencode/AGENTS.md"),
     ("codex/.codex/AGENTS.md",             f"../../{SUITE}/platforms/codex/AGENTS.md"),
     ("antigravity/.gemini/config/AGENTS.md", f"../../../{SUITE}/platforms/antigravity/AGENTS.md"),
     ("antigravity/.gemini/config/skills",    f"../../../{SUITE}/platforms/antigravity/skills"),
@@ -124,7 +120,6 @@ def check_live(quiet: bool, codex_probe: str | None) -> None:
     probes = [
         ("antigravity", home / ".gemini/config/skills"),
         ("claude",      home / ".claude/skills"),
-        ("opencode",    home / ".config/opencode/skills"),
     ]
     if codex_probe:
         probes.append(("codex", home / ".codex/skills" / codex_probe))

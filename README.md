@@ -14,7 +14,6 @@ mirror their path under `~`.
 | `codex` | Codex's `AGENTS.md` and skills, all linked into `agent-suite/` |
 | `ghostty` | Ghostty terminal |
 | `neovim` | Neovim, LazyVim-based |
-| `opencode` | OpenCode; its agents, skills, and commands link into `agent-suite/` |
 | `starship` | Starship prompt |
 | `tmux` | tmux |
 | `zsh` | zsh environment and interactive shell; `.zsh_secrets.example` seeds `~/.zsh_secrets` and is not stowed |
@@ -30,7 +29,6 @@ mirror their path under `~`.
 - Claude Code (for the `claude` package)
 - Codex (for the `codex` package)
 - Starship (for the `starship` package)
-- OpenCode (for the `opencode` package)
 - Neovim (for the `neovim` package)
 - Ghostty (for the `ghostty` package)
 - For `t3code`: npx on PATH for the first install; a systemd user session (Linux)
@@ -60,7 +58,7 @@ per line). It is gitignored — it describes the machine, not the repo — and a
 machine without one gets every package.
 
 `agent-suite/` is a submodule, not a Stow package — it is never stowed directly. The
-`antigravity`, `claude`, `codex`, and `opencode` packages symlink into it, so the suite must be checked out
+`antigravity`, `claude`, and `codex` packages symlink into it, so the suite must be checked out
 before stowing or those links dangle.
 
 Because `.stowrc` sets `--target=~`, this will symlink:
@@ -70,7 +68,6 @@ Because `.stowrc` sets `--target=~`, this will symlink:
 - `codex/.codex/*` → `~/.codex/*`
 - `ghostty/.config/ghostty/*` → `~/.config/ghostty/*`
 - `neovim/.config/nvim/*` → `~/.config/nvim/*`
-- `opencode/.config/opencode/*` → `~/.config/opencode/*`
 - `starship/.config/starship.toml` → `~/.config/starship.toml`
 - `tmux/.tmux.conf` → `~/.tmux.conf`
 - `zsh/.zshenv`, `zsh/.zshrc` → `~/.zshenv`, `~/.zshrc`
@@ -125,16 +122,6 @@ deliberately not stowed — Codex rewrites it at runtime.
 ### `neovim`
 
 - minimal LazyVim-based Neovim bootstrap/config
-
-### `opencode`
-
-The OpenCode config (`~/.config/opencode/`):
-
-- `agent/`, `commands/`, `skills/`, `AGENTS.md` — symlinks into
-  [agent-suite](https://github.com/crallen/agent-suite); edit them there
-- `themes/` — custom UI themes
-- `opencode.json` — runtime config and permissions
-- `tui.json` — UI preferences
 
 ### `starship`
 
@@ -215,7 +202,7 @@ The zsh config, split by which shells read it:
 
 - `.zshenv` — read by every zsh process, scripts included, so it holds only cheap
   environment: `LANG`, `EDITOR`/`VISUAL` (nvim), `BUN_INSTALL`, and a deduplicated
-  PATH that prepends `~/.local/bin`, `~/.bun/bin`, and `~/.opencode/bin` when they
+  PATH that prepends `~/.local/bin` and `~/.bun/bin` when they
   exist, plus the bin directory of the newest node installed under `~/.nvm`
 - `.zshrc` — interactive shells only: options, a 100k-entry shared history in
   `~/.zsh_history`, completion, emacs key bindings, `ls`/`ll`/`grep` aliases, the
@@ -274,7 +261,7 @@ The agent suite's attribution lives with the suite, in
 - This repo is optimized for my own workflow, so documentation is intentionally practical rather than exhaustive.
 - Editing an already-symlinked file is live — reload the affected app, nothing else.
 - Adding, deleting, or renaming a file in a package needs `stow --restow <package>`.
-- Suite content is the exception: skills and commands reach `antigravity`, `claude`, and `opencode`
+- Suite content is the exception: skills and commands reach `antigravity` and `claude`
   through a single whole-directory link, so anything added upstream is already live.
   `codex` links each skill individually, so a newly shared one needs `make relink`.
 

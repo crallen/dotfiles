@@ -210,7 +210,7 @@ The zsh config, split by which shells read it:
 - `.zsh_secrets.example` — the commented template `make install` copies to
   `~/.zsh_secrets`; `.stow-local-ignore` keeps it out of `~`
 
-Plugins come from distro packages, not a plugin manager. zsh-autosuggestions,
+Plugins come from distro or Homebrew packages, not a plugin manager. zsh-autosuggestions,
 zsh-syntax-highlighting, and fzf key bindings each load when their files exist and are
 skipped silently when not. fzf 0.48 or newer uses `fzf --zsh`; older versions, such as
 the ones some distros package, fall back to the packaged `key-bindings.zsh`.
@@ -250,6 +250,7 @@ Suggested packages:
 - Arch: `pacman -S zsh zsh-autosuggestions zsh-syntax-highlighting fzf starship`
 - Debian/Ubuntu: `apt install zsh zsh-autosuggestions zsh-syntax-highlighting fzf`,
   plus starship from its install script at <https://starship.rs>
+- macOS: `brew install zsh-autosuggestions zsh-syntax-highlighting fzf starship`
 
 ## Acknowledgments
 

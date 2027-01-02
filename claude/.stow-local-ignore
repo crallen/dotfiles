@@ -1,0 +1,32 @@
+# This file replaces Stow's built-in ignore list, so its defaults are copied
+# here first (GNU Stow 2.4's list, unchanged).
+
+RCS
+.+,v
+
+CVS
+\.\#.+       # CVS conflict files / emacs lock files
+\.cvsignore
+
+\.svn
+_darcs
+\.hg
+
+\.git
+\.gitignore
+\.gitmodules
+
+.+~          # emacs backup files
+\#.*\#       # emacs autosave files
+
+^/README.*
+^/LICENSE.*
+^/COPYING
+
+# The agent-suite installer owns these under ~/.claude; Stow links only the
+# personal content beside them, such as output-styles. settings.json is
+# machine-local and migrated by the installer, never stowed again.
+^/\.claude/settings\.json$
+^/\.claude/skills$
+^/\.claude/agents$
+^/\.claude/CLAUDE\.md$

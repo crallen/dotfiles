@@ -271,6 +271,70 @@ class CommandLineTest(Sandbox):
         self.assertEqual(self.run_script("uninstall", "--harness", "codex").returncode, 2)
 
 
+class VerifyLockTest(Sandbox):
+    """`verify-lock`: the pre-commit hook's offline check of a staged pin."""
+
+    def verify(self, payload: str | None = None, *, environ: dict | None = None,
+               lock: str = "-") -> subprocess.CompletedProcess:
+        empty = self.root / "empty-path"
+        empty.mkdir(exist_ok=True)
+        base = {"HOME": str(self.home), "PATH": str(empty), "TMPDIR": str(self.temp)}
+        base.update(environ or {})
+        return subprocess.run([sys.executable, str(SCRIPT), "verify-lock", "--lock-file", lock],
+                              input=payload, env=base, capture_output=True, text=True, check=False)
+
+    def install_stable(self, sha: str, data_home: Path | None = None) -> None:
+        """What an installation leaves behind: `current` resolving into versions/<sha>."""
+        store = (data_home or self.home / ".local" / "share") / "agent-suite"
+        (store / "versions" / sha).mkdir(parents=True)
+        (store / "current").symlink_to(Path("versions") / sha)
+
+    def test_accepts_a_valid_pin_from_stdin_with_no_installation(self) -> None:
+        result = self.verify(lock_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+    def test_rejects_an_invalid_pin(self) -> None:
+        for payload, fragment in ((lock_text(repository="https://github.com/fork/agent-suite.git"),
+                                   "repository must be"),
+                                  (lock_text(revision="main"), "revision must be"),
+                                  ("{", "not valid JSON")):
+            with self.subTest(fragment=fragment):
+                result = self.verify(payload)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(fragment, result.stderr)
+
+    def test_reads_a_lock_file_path(self) -> None:
+        self.write_lock()
+        self.assertEqual(self.verify(lock=str(self.lock)).returncode, 0)
+
+    def test_pin_drift_from_the_installed_stable_version_is_only_a_warning(self) -> None:
+        self.install_stable("a" * 39 + "b")
+        result = self.verify(lock_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("warning", result.stderr)
+        self.assertIn(VALID_SHA, result.stderr)
+        self.assertIn("a" * 39 + "b", result.stderr)
+
+    def test_matching_installation_is_silent(self) -> None:
+        self.install_stable(VALID_SHA)
+        result = self.verify(lock_text())
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_honors_an_absolute_xdg_data_home(self) -> None:
+        data = self.root / "data"
+        self.install_stable("a" * 39 + "b", data_home=data)
+        result = self.verify(lock_text(), environ={"XDG_DATA_HOME": str(data)})
+        self.assertIn("warning", result.stderr)
+
+    def test_a_dangling_current_link_is_not_an_error(self) -> None:
+        store = self.home / ".local" / "share" / "agent-suite"
+        store.mkdir(parents=True)
+        (store / "current").symlink_to("versions/" + "c" * 40)
+        self.assertEqual(self.verify(lock_text()).returncode, 0)
+
+
 class PinnedRetrievalTest(Sandbox):
     def setUp(self) -> None:
         super().setUp()

@@ -8,6 +8,11 @@ COMMAND is `install` (the default), `check`, `status`, `repair`, `update`
 or `rollback`. Arguments after `--`, such as `--dry-run`, go to the
 installer unchanged.
 
+`verify-lock [--lock-file PATH]` is the pre-commit hook's offline check: it
+validates the pin only, reading it from standard input when PATH is `-`,
+and warns without failing when the installed stable version differs. It
+fetches and runs nothing and needs no installation.
+
 1. Validate the lock: exactly `version` 1, the approved `repository` and a
    full 40-character `revision`. Nothing is fetched or run before this.
 2. With no harness selected, do nothing and exit 0.
@@ -47,6 +52,7 @@ HARNESSES = ("claude", "codex", "antigravity")
 # Commands taking harness selection and the dotfiles root, and those taking only the pin.
 SCOPED_COMMANDS = ("install", "check", "status", "repair")
 PIN_COMMANDS = ("update", "rollback")
+VERIFY_COMMAND = "verify-lock"
 LOCK_NAME = "agent-suite.lock"
 ENTRY_SCRIPT = os.path.join("scripts", "install.py")
 HANDOFF = "AGENT_SUITE_BOOTSTRAP_REVISION"  # the installer's own handoff; never passed on from here
@@ -288,16 +294,20 @@ def parse_arguments(argv, default_root):
         argv, extra = argv[:split], argv[split + 1:]
     parser = argparse.ArgumentParser(prog="bootstrap-agent-suite.py",
                                      description="Install or operate the agent suite at the pinned revision.")
-    parser.add_argument("command", nargs="?", default="install", choices=SCOPED_COMMANDS + PIN_COMMANDS)
+    parser.add_argument("command", nargs="?", default="install",
+                        choices=SCOPED_COMMANDS + PIN_COMMANDS + (VERIFY_COMMAND,))
     parser.add_argument("--harness", action="append", default=[], choices=HARNESSES,
                         help="a selected harness; repeat for each, none skips the suite entirely")
     parser.add_argument("--dotfiles-root", default=default_root, metavar="PATH",
                         help="the dotfiles checkout (default: this script's repository)")
     parser.add_argument("--lock-file", metavar="PATH",
-                        help="the pin (default: agent-suite.lock in the dotfiles root)")
+                        help="the pin (default: agent-suite.lock in the dotfiles root); "
+                             "`-` reads it from standard input for verify-lock")
     args = parser.parse_args(argv)
     root = os.path.abspath(args.dotfiles_root)
-    lock = os.path.abspath(args.lock_file or os.path.join(root, LOCK_NAME))
+    if args.lock_file == "-" and args.command != VERIFY_COMMAND:
+        parser.error("--lock-file - is accepted only by verify-lock")
+    lock = "-" if args.lock_file == "-" else os.path.abspath(args.lock_file or os.path.join(root, LOCK_NAME))
     harnesses = [h for i, h in enumerate(args.harness) if h not in args.harness[:i]]
     return args.command, harnesses, lock, root, extra
 
@@ -318,6 +328,8 @@ def run(argv, environ, version_info=None):
     except SystemExit as stop:  # argparse has printed usage or help
         return stop.code if isinstance(stop.code, int) else EXIT_USAGE
     try:
+        if command == VERIFY_COMMAND:
+            return verify_lock(lock, environ)
         revision = read_pin(lock)
         if not harnesses:
             _note("no harness selected; skipping the agent suite")
@@ -333,6 +345,39 @@ def run(argv, environ, version_info=None):
     except BootstrapError as error:
         sys.stderr.write("agent-suite: error: %s\n" % error)
         return error.exit_code
+
+
+def verify_lock(lock, environ):
+    """Validate the pin at `lock` (`-` for standard input) offline; warn on drift from the installation."""
+    if lock == "-":
+        revision = parse_pin(sys.stdin.buffer.read(), "the staged agent-suite.lock")
+    else:
+        revision = read_pin(lock)
+    installed = installed_stable(environ)
+    if installed is not None and installed != revision:
+        _note("warning: the pin names %s, but this machine's stable version is %s; "
+              "`make install` installs the pin, `make check` reports the difference" % (revision, installed))
+    return EXIT_OK
+
+
+def installed_stable(environ):
+    """The SHA the installation's `current` link selects, or None without one. Reads links only."""
+    home = environ.get("HOME", "")
+    if not home or not os.path.isabs(home):
+        return None
+    data = environ.get("XDG_DATA_HOME", "")
+    if not data or not os.path.isabs(data):
+        data = os.path.join(home, ".local", "share")
+    store = os.path.join(data, "agent-suite")
+    current = os.path.join(store, "current")
+    if not os.path.islink(current):
+        return None
+    resolved = os.path.realpath(current)
+    versions = os.path.realpath(os.path.join(store, "versions"))
+    if os.path.dirname(resolved) != versions:
+        return None
+    name = os.path.basename(resolved)
+    return name if _SHA.match(name) else None
 
 
 def _note(message):

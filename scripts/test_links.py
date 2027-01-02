@@ -117,7 +117,8 @@ class DotfilesSandbox:
         self.link_home(".claude/agents", "claude/.claude/agents")
         self.link_home(".claude/CLAUDE.md", "claude/.claude/CLAUDE.md")
         self.link_home(".claude/settings.json", "claude/.claude/settings.json")
-        self.link_home(".gemini/config/skills", "antigravity/.gemini/config/skills")
+        for entry in ("AGENTS.md", "skills", "hooks.json", "hooks"):
+            self.link_home(f".gemini/config/{entry}", f"antigravity/.gemini/config/{entry}")
         self.link_home(".codex/AGENTS.md", "codex/.codex/AGENTS.md")
         (self.home / ".codex/skills").mkdir(parents=True, exist_ok=True)
         for name in codex_skills:
@@ -283,6 +284,7 @@ class LinksGuards(SandboxTestCase):
         self.assertEqual(os.readlink(link), "../../agent-suite/platforms/claude/CLAUDE.md")
 
     def test_unrelated_codex_link_is_left_alone(self) -> None:
+        self.box.stow_by_hand()
         mine = self.box.root.parent / "my-skill"
         mine.mkdir()
         (self.box.root / "codex/.codex/skills/mine").symlink_to(mine)
@@ -300,29 +302,125 @@ class LinksGuards(SandboxTestCase):
         self.assertTrue((self.box.root / "codex/.codex/skills/sneaky").is_symlink())
 
 
-class LinksKnownDefects(SandboxTestCase):
-    """Defects the spec reproduces; task 3 fixes them and flips these tests."""
+class LinksLive(SandboxTestCase):
+    """Every selected harness entry under ~ must resolve to exactly its suite source."""
 
-    def test_known_defect_live_check_samples_only_first_codex_skill(self) -> None:
-        """~/.codex/skills/beta is absent, yet the check passes.
-
-        check_live() probes only the alphabetically first codex skill. Task 3 must
-        verify every selected harness entry.
-        """
+    def test_every_codex_skill_is_checked_not_just_the_first(self) -> None:
         self.box.stow_by_hand(codex_skills=("alpha",))
-        self.assertFalse((self.box.home / ".codex/skills/beta").exists())
+
+        result = self.box.links()
+
+        self.assertExit(result, 1)
+        self.assertIn("~/.codex/skills/beta: missing", result.stdout)
+
+    def test_dangling_later_codex_skill_fails(self) -> None:
+        self.box.stow_by_hand(codex_skills=("alpha",))
+        (self.box.home / ".codex/skills/beta").symlink_to(self.box.root / "nowhere")
+
+        result = self.box.links()
+
+        self.assertExit(result, 1)
+        self.assertIn("~/.codex/skills/beta: dangles", result.stdout)
+
+    def test_entry_resolving_to_wrong_in_repo_target_fails(self) -> None:
+        self.box.stow_by_hand(codex_skills=("alpha",))
+        self.box.link_home(".codex/skills/beta", "codex/.codex/skills/alpha")
+
+        result = self.box.links()
+
+        self.assertExit(result, 1)
+        self.assertIn("~/.codex/skills/beta: resolves to agent-suite/platforms/codex/skills/alpha, "
+                      "expected agent-suite/platforms/codex/skills/beta", result.stdout)
+
+    def test_missing_whole_directory_entry_fails(self) -> None:
+        self.box.stow_by_hand()
+        (self.box.home / ".gemini/config/hooks.json").unlink()
+
+        result = self.box.links()
+
+        self.assertExit(result, 1)
+        self.assertIn("~/.gemini/config/hooks.json: missing", result.stdout)
+
+    def test_real_directory_in_place_of_entry_fails(self) -> None:
+        self.box.stow_by_hand()
+        (self.box.home / ".claude/agents").unlink()
+        (self.box.home / ".claude/agents").mkdir()
+
+        result = self.box.links()
+
+        self.assertExit(result, 1)
+        self.assertIn("~/.claude/agents: resolves to", result.stdout)
+
+    def test_without_selection_all_three_harnesses_are_checked(self) -> None:
+        self.box.stow_by_hand()
+        shutil.rmtree(self.box.home / ".gemini")
+
+        result = self.box.links()
+
+        self.assertExit(result, 1)
+        self.assertIn("~/.gemini/config/skills: missing", result.stdout)
+
+    def test_packages_argument_limits_the_live_check(self) -> None:
+        self.box.stow_by_hand()
+        shutil.rmtree(self.box.home / ".gemini")
+        shutil.rmtree(self.box.home / ".codex")
+
+        result = self.box.links("--packages", "claude zsh starship")
+
+        self.assertExit(result, 0)
+        self.assertNotIn("~/.codex", result.stdout)
+
+    def test_packages_local_is_the_fallback_selection(self) -> None:
+        self.box.stow_by_hand()
+        shutil.rmtree(self.box.home / ".codex")
+        (self.box.root / "packages.local").write_text("antigravity\nclaude\nzsh\n")
+
+        self.assertExit(self.box.links(), 0)
+
+    def test_packages_argument_beats_packages_local(self) -> None:
+        self.box.stow_by_hand()
+        shutil.rmtree(self.box.home / ".codex")
+        (self.box.root / "packages.local").write_text("claude\n")
+
+        result = self.box.links("--packages", "codex")
+
+        self.assertExit(result, 1)
+        self.assertIn("~/.codex/AGENTS.md: missing", result.stdout)
+
+    def test_relink_reconciles_the_package_without_checking_home(self) -> None:
+        (self.box.root / "codex/.codex/skills/beta").unlink()
+
+        result = self.box.links("--relink")
+
+        self.assertExit(result, 0)
+        self.assertIn("created codex/.codex/skills/beta", result.stdout)
+        self.assertNotIn("~/", result.stdout)
+
+    def test_live_mode_checks_home_without_judging_the_package(self) -> None:
+        self.box.stow_by_hand()
+        (self.box.root / "codex/.codex/skills/gamma").symlink_to(
+            "../../../agent-suite/platforms/codex/skills/gamma")
+        self.assertExit(self.box.links(), 1)
+
+        self.assertExit(self.box.links("--live"), 0)
+        (self.box.home / ".codex/skills/alpha").unlink()
+        live = self.box.links("--live")
+        self.assertExit(live, 1)
+        self.assertIn("~/.codex/skills/alpha: missing", live.stdout)
+        self.assertNotIn("gamma", live.stdout)
+
+    def test_folded_codex_root_is_verified_through_the_fold(self) -> None:
+        """A legacy install where ~/.codex is itself a stow link keeps working."""
+        self.box.stow_by_hand()
+        shutil.rmtree(self.box.home / ".codex")
+        (self.box.home / ".codex").symlink_to(self.box.root / "codex/.codex")
 
         result = self.box.links()
 
         self.assertExit(result, 0)
-        self.assertIn("~/.codex/skills/alpha", result.stdout)
-        self.assertNotIn("~/.codex/skills/beta", result.stdout)
-
-    def test_known_defect_live_check_ignores_dangling_later_codex_skill(self) -> None:
-        self.box.stow_by_hand(codex_skills=("alpha",))
-        (self.box.home / ".codex/skills/beta").symlink_to(self.box.root / "nowhere")
-
-        self.assertExit(self.box.links(), 0)
+        self.assertIn("~/.codex is a folded stow link", result.stdout)
+        (self.box.root / "codex/.codex/skills/beta").unlink()
+        self.assertIn("~/.codex/skills/beta: missing", self.box.links("--live").stdout)
 
 
 @unittest.skipUnless(HAS_MAKE, "make is not installed")
@@ -389,11 +487,25 @@ class MakeRelink(SandboxTestCase):
             self.assertTrue((self.box.home / f".codex/skills/{name}/SKILL.md").is_file())
         self.assertExit(self.box.links(), 0)
 
+    def test_one_relink_repairs_a_missing_live_skill(self) -> None:
+        """A skill missing from both the package and ~ reaches ~ in one relink."""
+        (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
+        self.assertExit(self.box.make("relink"), 0)
+        (self.box.home / ".codex/skills/alpha").unlink()
+        (self.box.root / "codex/.codex/skills/alpha").unlink()
+        self.assertExit(self.box.links(), 1)
+
+        self.assertExit(self.box.make("relink"), 0)
+
+        self.assertTrue((self.box.home / ".codex/skills/alpha/SKILL.md").is_file())
+        self.assertExit(self.box.links(), 0)
+
     def test_known_defect_relink_reports_conflict_but_exits_zero(self) -> None:
         """A real file blocks ~/.codex/skills/beta; relink says CONFLICT yet succeeds.
 
-        The later check passes too, because it probes only alpha and stow linked
-        nothing from the conflicted codex package. Task 4 must propagate the failure.
+        Stow linked nothing from the conflicted codex package. The later check
+        catches it now that every codex entry is verified; task 4 must make relink
+        itself fail.
         """
         (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
         (self.box.home / ".codex/skills/beta").write_text("personal file\n")
@@ -405,8 +517,8 @@ class MakeRelink(SandboxTestCase):
         self.assertIn("restowed  claude", relink.stdout)
         self.assertFalse((self.box.home / ".codex/skills/alpha").exists())
         check = self.box.links()
-        self.assertExit(check, 0)
-        self.assertIn("codex        not stowed", check.stdout)
+        self.assertExit(check, 1)
+        self.assertIn("~/.codex/skills/alpha: missing", check.stdout)
 
 
 if __name__ == "__main__":

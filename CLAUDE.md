@@ -131,6 +131,12 @@ repairs anything missing, wrong, or stale. It changes nothing unless every suite
 exists and every package directory is a real directory in this repo, and it replaces or
 removes only links that point into `agent-suite/`; a link aimed anywhere else is left alone.
 
+It then checks every live entry of the selected harnesses under `~` — each whole-directory
+link and every codex skill — and fails unless each resolves to exactly its suite source.
+The selection comes from `--packages`, else `packages.local`, else all three. `--relink`
+touches only the package, so a live entry missing before the restow cannot stop the
+restow that repairs it; `--live` runs the home check alone, after restowing.
+
 `make check` also verifies `claude/.claude/settings.json` exists and carries every
 deny rule and hook from the suite's example, and warns when `core.hooksPath` is unset.
 `make hooks` points both repos at their tracked `.githooks/`; `make install` does it

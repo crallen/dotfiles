@@ -22,7 +22,7 @@ format = "([$all_status$ahead_behind]($style) )"
 [character]
 success_symbol = "[❯](bold green)"
 error_symbol = "[❯](bold red)"
-vicmd_symbol = "[❮](bold blue)"
+vimcmd_symbol = "[❮](bold blue)"
 
 [aws]
 disabled = true

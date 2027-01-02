@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Characterization tests for the legacy suite wiring: scripts/links.py and the Makefile.
+"""Tests for the legacy suite wiring in scripts/links.py.
 
-Every test builds a disposable dotfiles root (a fresh Git repository holding copies of
-links.py, the Makefile, and .stowrc), a synthetic agent-suite tree in place of the
+Every test builds a disposable dotfiles root (a fresh Git repository holding a copy of
+links.py), a synthetic agent-suite tree in place of the
 submodule, and a disposable HOME. Nothing touches this checkout or the real home.
 
 The failures described in the spec's "Context and ownership" section were first pinned
@@ -53,9 +53,6 @@ PACKAGE_LINKS = [
     ("antigravity/.gemini/config/hooks", "../../../agent-suite/platforms/antigravity/hooks"),
 ]
 
-HAS_STOW = shutil.which("stow") is not None
-HAS_MAKE = shutil.which("make") is not None
-
 
 class DotfilesSandbox:
     """A disposable dotfiles root plus home, wired the way a healthy machine is."""
@@ -69,8 +66,6 @@ class DotfilesSandbox:
         self._git("init", "-q")
         (self.root / "scripts").mkdir()
         shutil.copy2(REPO / "scripts/links.py", self.root / "scripts/links.py")
-        shutil.copy2(REPO / "Makefile", self.root / "Makefile")
-        shutil.copy2(REPO / ".stowrc", self.root / ".stowrc")
         self.write_suite()
         for rel, target in PACKAGE_LINKS:
             link = self.root / rel
@@ -123,16 +118,6 @@ class DotfilesSandbox:
         for name in codex_skills:
             self.link_home(f".codex/skills/{name}", f"codex/.codex/skills/{name}")
 
-    def shim(self, name: str, body: str) -> None:
-        """Put a stand-in for a command first on this sandbox's PATH."""
-        bin_dir = self.root.parent / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        path = bin_dir / name
-        path.write_text(f"#!/bin/sh\n{body}\n")
-        path.chmod(0o755)
-        if not self.env["PATH"].startswith(f"{bin_dir}:"):
-            self.env["PATH"] = f"{bin_dir}:{self.env['PATH']}"
-
     def run(self, *argv: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             list(argv), cwd=self.root, env=self.env, capture_output=True, text=True,
@@ -140,9 +125,6 @@ class DotfilesSandbox:
 
     def links(self, *args: str) -> subprocess.CompletedProcess[str]:
         return self.run("scripts/links.py", *args)
-
-    def make(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return self.run("make", "--no-print-directory", *args)
 
 
 class SandboxTestCase(unittest.TestCase):
@@ -448,163 +430,6 @@ class LinksLive(SandboxTestCase):
         (self.box.root / "codex/.codex/skills/beta").unlink()
         self.assertIn("~/.codex/skills/beta: missing", self.box.links("--live").stdout)
 
-
-@unittest.skipUnless(HAS_MAKE, "make is not installed")
-class MakePackageSelection(SandboxTestCase):
-    """Which packages make acts on: packages.local, then PACKAGES, else ALL."""
-
-    ALL = "antigravity claude codex ghostty neovim starship t3code tmux zsh"
-
-    def selection(self, *args: str) -> tuple[str, str]:
-        result = self.box.make(
-            "-s", "--eval", "_sel: ; @echo '$(PACKAGES)|$(STOW_PKGS)'", *args, "_sel",
-        )
-        self.assertExit(result, 0)
-        packages, stow_pkgs = result.stdout.strip().split("|")
-        return " ".join(packages.split()), " ".join(stow_pkgs.split())
-
-    def test_no_packages_local_selects_every_package(self) -> None:
-        packages, stow_pkgs = self.selection()
-        self.assertEqual(packages, self.ALL)
-        self.assertEqual(stow_pkgs, self.ALL.replace(" t3code", ""))
-
-    def test_packages_local_one_per_line_selects_that_subset(self) -> None:
-        (self.box.root / "packages.local").write_text("claude\nzsh\nt3code\n")
-        packages, stow_pkgs = self.selection()
-        self.assertEqual(packages, "claude zsh t3code")
-        self.assertEqual(stow_pkgs, "claude zsh")
-
-    def test_packages_override_beats_packages_local(self) -> None:
-        (self.box.root / "packages.local").write_text("claude\n")
-        packages, _ = self.selection("PACKAGES=codex tmux")
-        self.assertEqual(packages, "codex tmux")
-
-    def test_packages_from_environment_beats_packages_local(self) -> None:
-        (self.box.root / "packages.local").write_text("claude\n")
-        self.box.env["PACKAGES"] = "antigravity"
-        packages, _ = self.selection()
-        self.assertEqual(packages, "antigravity")
-
-
-@unittest.skipUnless(HAS_MAKE, "make is not installed")
-@unittest.skipUnless(HAS_STOW, "GNU Stow is not installed; make relink needs it")
-class MakeRelink(SandboxTestCase):
-    """make relink with real stow into the disposable home."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        (self.box.home / ".gemini/config").mkdir(parents=True)
-        (self.box.home / ".codex/skills").mkdir(parents=True)
-
-    def test_relink_restows_only_selected_suite_packages(self) -> None:
-        (self.box.root / "packages.local").write_text("claude\nzsh\n")
-        result = self.box.make("relink")
-        self.assertExit(result, 0)
-        self.assertIn("restowed  claude", result.stdout)
-        self.assertNotIn("restowed  codex", result.stdout)
-        self.assertNotIn("restowed  antigravity", result.stdout)
-        self.assertTrue((self.box.home / ".claude/skills/alpha/SKILL.md").is_file())
-        self.assertFalse((self.box.home / ".codex/skills/alpha").exists())
-
-    def test_relink_stows_every_codex_skill_into_home(self) -> None:
-        (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
-        self.assertExit(self.box.make("relink"), 0)
-        for name in ("alpha", "beta"):
-            self.assertTrue((self.box.home / f".codex/skills/{name}/SKILL.md").is_file())
-        self.assertExit(self.box.links(), 0)
-
-    def test_one_relink_repairs_a_missing_live_skill(self) -> None:
-        """A skill missing from both the package and ~ reaches ~ in one relink."""
-        (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
-        self.assertExit(self.box.make("relink"), 0)
-        (self.box.home / ".codex/skills/alpha").unlink()
-        (self.box.root / "codex/.codex/skills/alpha").unlink()
-        self.assertExit(self.box.links(), 1)
-
-        self.assertExit(self.box.make("relink"), 0)
-
-        self.assertTrue((self.box.home / ".codex/skills/alpha/SKILL.md").is_file())
-        self.assertExit(self.box.links(), 0)
-
-    def block_codex_beta(self) -> None:
-        """A real file where stow must link ~/.codex/skills/beta: an isolated conflict."""
-        (self.box.home / ".codex/skills/beta").write_text("personal file\n")
-
-    def test_relink_fails_on_a_stow_conflict_and_shows_the_diagnostic(self) -> None:
-        """Stow links nothing from the conflicted codex package; relink must say so and fail.
-
-        claude restows after codex and succeeds, so the exit status cannot come from
-        whichever operation ran last.
-        """
-        (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
-        self.block_codex_beta()
-
-        relink = self.box.make("relink")
-
-        self.assertNotEqual(relink.returncode, 0, relink.stdout)
-        self.assertIn("CONFLICT  codex", relink.stdout)
-        self.assertIn("restowed  claude", relink.stdout)
-        # Stow 2.3 and 2.4 word the conflict differently; both name the path, outside the live check's "~/" lines.
-        self.assertRegex(relink.stdout + relink.stderr, r"(?m)^(?!\s*~/).*\.codex/skills/beta")
-        self.assertIn("~/.codex/skills/alpha: missing", relink.stdout)
-        self.assertEqual((self.box.home / ".codex/skills/beta").read_text(), "personal file\n")
-
-    def test_relink_fails_when_a_live_entry_is_still_wrong_after_restowing(self) -> None:
-        """Stow succeeds but a live entry still misses its source: the live check fails relink."""
-        (self.box.root / "packages.local").write_text("claude\n")
-        (self.box.home / ".claude").mkdir()
-        (self.box.home / ".claude/agents").mkdir()  # a real directory stow will not replace
-
-        relink = self.box.make("relink")
-
-        self.assertNotEqual(relink.returncode, 0, relink.stdout)
-        self.assertIn("~/.claude/agents: resolves to", relink.stdout)
-
-    def test_relink_of_one_harness_verifies_only_that_harness(self) -> None:
-        """PACKAGES=claude must not fail over codex and antigravity never being stowed."""
-        relink = self.box.make("relink", "PACKAGES=claude")
-        self.assertExit(relink, 0)
-        self.assertIn("all 3 live entries good", relink.stdout)
-
-    def test_update_fails_on_a_stow_conflict_but_still_shows_the_pointer(self) -> None:
-        self.box.shim("git", 'case "$1" in submodule) exit 0 ;; esac\nexec {git} "$@"'
-                      .format(git=shutil.which("git")))
-        (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
-        self.block_codex_beta()
-
-        update = self.box.make("update")
-
-        self.assertNotEqual(update.returncode, 0, update.stdout)
-        self.assertIn("CONFLICT  codex", update.stdout)
-        self.assertIn("agent-suite pointer unchanged.", update.stdout)
-
-    def test_install_conflict_exits_nonzero_with_the_stow_diagnostic(self) -> None:
-        self.box.shim("git", 'case "$1" in submodule) exit 0 ;; esac\nexec {git} "$@"'
-                      .format(git=shutil.which("git")))
-        self.block_codex_beta()
-
-        install = self.box.make("install", "PACKAGES=claude codex")
-
-        self.assertNotEqual(install.returncode, 0, install.stdout)
-        self.assertIn("CONFLICT  codex", install.stdout)
-        self.assertIn("stowed    claude", install.stdout)
-        # Stow 2.3 and 2.4 word the conflict differently; both name the path, outside the live check's "~/" lines.
-        self.assertRegex(install.stdout + install.stderr, r"(?m)^(?!\s*~/).*\.codex/skills/beta")
-        self.assertIn("A real file sits at the target for: codex", install.stdout)
-
-    def test_check_passes_the_selection_to_the_live_check(self) -> None:
-        self.box.shim("uv", "exit 0")
-        validator = self.box.root / "agent-suite/scripts/validate-config.py"
-        validator.parent.mkdir(parents=True)
-        validator.write_text("#!/bin/sh\necho validator ran\n")
-        validator.chmod(0o755)
-        self.assertExit(self.box.make("relink", "PACKAGES=claude"), 0)
-
-        check = self.box.make("check", "PACKAGES=claude")
-
-        self.assertExit(check, 0)
-        self.assertIn("verifying live entries for claude", check.stdout)
-        self.assertIn("validator ran", check.stdout)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

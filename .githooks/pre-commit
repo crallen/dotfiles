@@ -6,7 +6,14 @@ if [ -x "$local_hook" ]; then
   "$local_hook" "$@" || exit
 fi
 
-# Run make check when a commit touches a suite package or the submodule pointer.
-if git diff --cached --name-only | grep -qE '^(antigravity|claude|codex)/|^agent-suite$'; then
-  exec make check -s
+# When a commit changes agent-suite.lock, validate the staged pin's schema and
+# repository offline. It needs no installation; drift from the installed
+# stable version is only a warning, so a development override never blocks.
+if git diff --cached --name-only -- agent-suite.lock | grep -q .; then
+  if ! git cat-file -e :agent-suite.lock 2>/dev/null; then
+    echo "agent-suite: error: the commit removes agent-suite.lock; make install needs it" >&2
+    exit 1
+  fi
+  git show :agent-suite.lock |
+    python3 -I "$(git rev-parse --show-toplevel)/scripts/bootstrap-agent-suite.py" verify-lock --lock-file - || exit
 fi

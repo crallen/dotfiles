@@ -1,0 +1,67 @@
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Every package except t3code, which installs a user service rather than
+  # stowing files and has no place on a CI runner.
+  PACKAGES: antigravity claude codex ghostty neovim starship tmux zsh
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y stow make
+      # test_links.py skips its Stow and Make tests when a tool is missing, so
+      # a missing tool would pass green; fail here instead, and on any skip.
+      - run: command -v stow && command -v make && command -v git
+      - name: Run link and Make tests
+        run: |
+          set -o pipefail
+          python3 scripts/test_links.py 2>&1 | tee "$RUNNER_TEMP/test_links.log"
+          if grep -q 'skipped=' "$RUNNER_TEMP/test_links.log"; then
+            echo "::error::test_links.py skipped tests; every test must run in CI"
+            exit 1
+          fi
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      # The submodule URL is SSH; checkout rewrites github.com SSH URLs to
+      # HTTPS with its token, and the suite is public.
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      # The suite's validator declares PyYAML in its inline script metadata;
+      # uv supplies it.
+      - uses: astral-sh/setup-uv@v10.2.0
+      - run: sudo apt-get update && sudo apt-get install -y stow make
+      - run: command -v stow && command -v make && command -v uv
+      # A disposable home with no personal configuration: install seeds
+      # settings.json and the zsh secrets from their examples.
+      - name: Point HOME at an empty directory
+        run: |
+          mkdir "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+      - run: make install
+      - run: make check
+      - name: Relink leaves the tracked links unchanged
+        run: |
+          make relink
+          git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=all -- antigravity claude codex)"
+      - name: Install is idempotent
+        run: make install && make check

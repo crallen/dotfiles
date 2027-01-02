@@ -5,26 +5,30 @@ Personal dotfiles managed with GNU Stow.
 ## Repo Layout
 
 Each top-level directory except `agent-suite/` is a Stow package whose contents
-mirror their path under `~`.
+mirror their path under `~`. The agents and skills are not stowed: the agent-suite
+installer installs them at the revision `agent-suite.lock` pins, and
+`scripts/bootstrap-agent-suite.py` is how Make reaches it.
 
 | Package | Configures |
 |---|---|
-| `antigravity` | Antigravity (`~/.gemini/config/`); its `AGENTS.md` and skills link into `agent-suite/` |
-| `claude` | Claude Code; its agents and skills link into `agent-suite/` |
-| `codex` | Codex's `AGENTS.md` and skills, all linked into `agent-suite/` |
+| `antigravity` | Nothing Stow links. Selecting it installs the suite for Antigravity (`~/.gemini/config/`) |
+| `claude` | Claude Code. Selecting it installs the suite for Claude Code; Stow links only personal content such as `output-styles/` |
+| `codex` | Nothing Stow links. Selecting it installs the suite for Codex (`~/.codex/`) |
 | `ghostty` | Ghostty terminal |
 | `neovim` | Neovim, LazyVim-based |
 | `starship` | Starship prompt |
 | `tmux` | tmux |
 | `zsh` | zsh environment and interactive shell; `.zsh_secrets.example` seeds `~/.zsh_secrets` and is not stowed |
 
-`agent-suite/` is a git submodule holding the agents and skills. The
-`Makefile` drives install, check, relink, update, and status, and
-`scripts/links.py` owns the manifest of links into the submodule.
+`agent-suite/` is still a git submodule, and the `antigravity`, `claude` and `codex`
+packages still track their old links into it, so a machine that has not moved to
+the installer yet keeps working. Nothing reads them any more: Stow skips them and
+the installer replaces what they created. The `Makefile` drives every operation.
 
 ## Requirements
 
-- GNU Stow
+- GNU Stow, Make and Git
+- Python 3.12 or newer as `python3`, for the agent-suite installer
 - Antigravity (`agy`, for the `antigravity` package)
 - Claude Code (for the `claude` package)
 - Codex (for the `codex` package)
@@ -40,80 +44,163 @@ mirror their path under `~`.
 
 ## Install / Apply
 
-Clone with the submodule, then stow from the repo root:
-
 ```bash
-git clone --recurse-submodules git@github.com:crallen/dotfiles.git
+git clone git@github.com:crallen/dotfiles.git
 cd dotfiles && make install
 ```
 
-`make install` checks out the submodule, seeds `claude/.claude/settings.json` and
-`~/.zsh_secrets` from their examples when absent, and stows the packages this machine
-wants, reporting any whose target already holds a real file. When `t3code` is among
-them, it then installs T3 Code's background service (`make t3-service`). `make help` lists the rest;
-`make check` verifies the suite symlinks and runs the suite's validator.
+No recursive clone is needed. `make install` seeds `~/.zsh_secrets` from its example
+when absent, points Git at `.githooks`, and creates `~/.claude`, `~/.codex` and
+`~/.gemini/config` as real directories for the selected harnesses. It then installs
+the agent suite for those harnesses at the pinned revision, adopting what an older
+Stow setup of this repo left behind, and only if that succeeds stows the remaining
+packages and, when `t3code` is selected, installs T3 Code's background service. If
+the suite step fails, nothing is stowed, the service is left alone, and `make`
+exits non-zero. Selecting no harness skips the suite entirely.
 
 To stow only some packages on a given machine, list them in `packages.local` (one
 per line). It is gitignored — it describes the machine, not the repo — and a
-machine without one gets every package.
-
-`agent-suite/` is a submodule, not a Stow package — it is never stowed directly. The
-`antigravity`, `claude`, and `codex` packages symlink into it, so the suite must be checked out
-before stowing or those links dangle.
+machine without one gets every package. `make install PACKAGES="codex zsh starship"`
+overrides it for one run. `antigravity`, `claude` and `codex` stay selectors even
+though Stow links nothing from the first two.
 
 Because `.stowrc` sets `--target=~`, this will symlink:
 
-- `antigravity/.gemini/config/*` → `~/.gemini/config/*`
-- `claude/.claude/*` → `~/.claude/*`
-- `codex/.codex/*` → `~/.codex/*`
+- `claude/.claude/output-styles/*` → `~/.claude/output-styles/*`
 - `ghostty/.config/ghostty/*` → `~/.config/ghostty/*`
 - `neovim/.config/nvim/*` → `~/.config/nvim/*`
 - `starship/.config/starship.toml` → `~/.config/starship.toml`
 - `tmux/.tmux.conf` → `~/.tmux.conf`
 - `zsh/.zshenv`, `zsh/.zshrc` → `~/.zshenv`, `~/.zshrc`
 
+### Make targets
+
+| Target | What it does |
+|---|---|
+| `make install` | The sequence above |
+| `make check` | Validates the pin and verifies every selected harness against it without repairing; fails on drift, including an installed stable version other than the pin |
+| `make status` | Which packages are stowed, the T3 Code service, and each harness's mode, revision, health and development override |
+| `make update` | Installs the suite's upstream default branch, rewrites `agent-suite.lock` once it verifies, and shows the diff to commit. `DRY_RUN=1` previews |
+| `make rollback` | Returns to the previous stable version, or `REV=<sha>` for a retained one, and rewrites the pin the same way |
+| `make repair` | Restores the selected harnesses' suite entries from their active source. `DRY_RUN=1` previews |
+| `make relink` | `make repair`, then restows Claude's personal content |
+| `make hooks` | Points this repo at `.githooks` |
+| `make help` | Lists these |
+
+Every target except `install` needs the suite installed once; `check` and `status`
+work offline. Neither `update` nor `rollback` stages or commits the pin. The
+pre-commit hook checks a staged `agent-suite.lock` offline, its format and its
+repository only, and warns without failing when it differs from the installed
+version. The installer's own commands are described in the
+[agent-suite README](https://github.com/crallen/agent-suite#installation); it
+installs its launcher at `~/.local/bin/agent-suite`.
+
+### Moving a machine from the submodule
+
+A machine set up by an older revision of this repo has Stow links from `~/.claude`,
+`~/.codex` and `~/.gemini/config` into the packages, and `~/.claude/settings.json`
+as a link to a gitignored file in the `claude` package. `make install` adopts all of
+it: the installer proves each link is one this repo created, replaces it with its
+own, and moves the settings into a private local file, keeping a backup under
+`~/.local/state/agent-suite/backups/`. To preview that without changing anything, run
+`python3 scripts/bootstrap-agent-suite.py install --harness claude -- --dry-run`,
+with a `--harness` for each harness the machine uses. It refuses two layouts, which
+need the steps below first.
+
+**Folded harness roots.** If `~/.claude`, `~/.codex`, `~/.gemini` or
+`~/.gemini/config` is itself a link into this repo, the harness has been writing its
+runtime files, credentials included, into the package. The installer stops and names
+the link. To recover:
+
+1. Quit the harness.
+2. Copy the package directory the link points to somewhere private outside this
+   repo, for example `cp -a codex/.codex ~/codex-backup && chmod 700 ~/codex-backup`.
+3. Remove only the root link (`unlink ~/.codex`), create a real directory in its
+   place, and copy your personal entries back into it from the backup: runtime
+   configuration, sessions, credentials, personal skills. Leave out the suite's
+   entries (`AGENTS.md`, the skill links, and for Antigravity `skills`, `hooks` and
+   `hooks.json`); the installer creates them.
+4. Move those runtime files out of the package, keeping the private copy, so Stow
+   can never link them again, then check with `git status` that the package holds
+   only tracked files.
+5. Run `make install` again.
+
+**Claude skills or agents written into the old link.** Before the installer,
+`~/.claude/skills` and `~/.claude/agents` were links into the submodule, so anything
+Claude itself saved there (`synced/`, `.trash/`, a skill you created) landed inside
+the `agent-suite/` checkout. The installer counts as the suite's only what the
+checkout's committed `HEAD` tracks, and stops if anything else is there, naming it.
+To relocate it:
+
+1. Quit Claude Code.
+2. Copy each named entry from `agent-suite/skills/` or
+   `agent-suite/platforms/claude/agents/` somewhere private.
+3. Move the `~/.claude/skills` (or `agents`) link aside, create a real directory
+   at that path, and restore the copied entries there. Do not copy the suite's own
+   skills or agents; the installer links them.
+4. Check the restored files, then run `make install` again.
+
+If the links already dangle, because the submodule checkout is gone, the installer
+cannot see what was there and stops the same way; recover the entries from
+`agent-suite/skills` and `agent-suite/platforms/claude/agents` first, or from a
+backup.
+
+### Before the pull that retires the submodule
+
+A later revision of this repo stops tracking `agent-suite/`. That pull must leave the
+checkout alone, and any work kept only there depends on this repo's `.git/modules`,
+so before pulling it:
+
+1. In `agent-suite/`, run `git status` and `git rev-parse --absolute-git-dir`, and
+   look at local branches (`git branch -vv`), stashes (`git stash list`), other
+   worktrees (`git worktree list`), untracked work and ignored runtime directories.
+   A `.git` file pointing into `../.git/modules/agent-suite` means the checkout's
+   history lives in this repo even when it looks clean.
+2. Keep an independent private copy outside this repo, Stow packages and
+   `~/.local/share/agent-suite`: clone without shared objects
+   (`git clone --no-local agent-suite ~/backup/agent-suite`), push every local
+   branch and stash into it, copy untracked and ignored work across, and compare
+   commit IDs and files before going on. Stop and preserve by hand if anything is
+   unaccounted for. Point any development override at that clone
+   (`agent-suite dev enable <harness> --source ~/backup/agent-suite`).
+3. Pull with recursion off:
+   `git -c submodule.recurse=false pull --no-recurse-submodules`.
+4. Leave whatever remains in `agent-suite/` and `.git/modules/agent-suite` alone.
+   Check it against your copy and remove it yourself only when you are sure.
+
 ## What lives here
 
 ### `antigravity`
 
-The Antigravity global config (`~/.gemini/config/`):
-
-- `AGENTS.md` — Antigravity's index of the suite; the harness injects skill descriptions
-  from frontmatter automatically, so the index carries how it works, workflows, and
-  guidelines without duplicating the skill table
-- `skills/` — symlink into [agent-suite](https://github.com/crallen/agent-suite); edit
-  skills there
-- `hooks.json` and `hooks/` — global `PreToolUse` guards mirroring Claude's secret-file
-  deny list and Markdown file-tree check across Antigravity CLI, ACP, and App
-
-`make install` creates `~/.gemini/config` before stowing so GNU Stow links per entry
-rather than folding `~/.gemini` into the repo. Runtime files (`config.json`,
-`mcp_config.json`, `antigravity-cli/settings.json`) stay unmanaged.
+Selecting `antigravity` installs the suite into `~/.gemini/config/`: `AGENTS.md`,
+`skills`, and the `hooks.json` and `hooks/` guards mirroring Claude's secret-file deny
+list and Markdown file-tree check. Stow links nothing from the package, which still
+tracks the old links into `agent-suite/` until the submodule is retired. Runtime files
+(`config.json`, `mcp_config.json`, `antigravity-cli/settings.json`) stay unmanaged, and
+`.gitignore` keeps them out of the package in case `~/.gemini` was ever folded into it.
 
 ### `claude`
 
-The Claude Code config (`~/.claude/`):
+Selecting `claude` installs the suite into `~/.claude/`: `CLAUDE.md`, one link per
+agent in `agents/` and per skill in `skills/`, and `settings.json` when none exists.
+The installer seeds that file from the suite's example and reports required deny
+rules or hooks missing from an existing one; it is machine-local and never tracked.
 
-- `agents/`, `skills/`, `CLAUDE.md` — symlinks into
-  [agent-suite](https://github.com/crallen/agent-suite); edit them there
+Stow links only personal content from the package:
+
 - `output-styles/` — alternate response styles selectable with `/output-style`
-- `settings.json` — Claude Code runtime settings. **Gitignored and machine-local**;
-  `make install` seeds it from `agent-suite/platforms/claude/settings.json.example`
-  when absent, so a fresh machine never stows without the secret-file deny list
+
+`claude/.stow-local-ignore` keeps `settings.json`, `skills`, `agents` and `CLAUDE.md`
+out of Stow's reach (it replaces Stow's default ignore list, so it repeats those
+defaults too), and Make stows this package with `--no-folding` into a real
+`~/.claude`, so Claude's runtime files never land in the repo.
 
 ### `codex`
 
-The Codex config (`~/.codex/`):
-
-- `AGENTS.md` — Codex's own index of the suite; it has no named agent roster and
-  invokes skills as `$name`, so it gets a document shaped for that rather than a
-  copy of the Claude one
-- `skills/` — one symlink per shared skill, into
-  [agent-suite](https://github.com/crallen/agent-suite); edit them there
-
-Skills are linked individually rather than as a whole directory, because Codex owns
-`~/.codex/skills` and keeps its bundled `.system` set there. `config.toml` is
-deliberately not stowed — Codex rewrites it at runtime.
+Selecting `codex` installs the suite into `~/.codex/`: its own `AGENTS.md` and one
+link per shared skill in `skills/`, beside Codex's bundled `.system` skills and any of
+your own. `config.toml` and the rest of Codex's runtime state stay unmanaged. Stow
+links nothing from the package.
 
 ### `ghostty`
 
@@ -261,10 +348,11 @@ The agent suite's attribution lives with the suite, in
 
 - This repo is optimized for my own workflow, so documentation is intentionally practical rather than exhaustive.
 - Editing an already-symlinked file is live — reload the affected app, nothing else.
-- Adding, deleting, or renaming a file in a package needs `stow --restow <package>`.
-- Suite content is the exception: skills reach `antigravity` and `claude`
-  through a single whole-directory link, so anything added upstream is already live.
-  `codex` links each skill individually, so a newly shared one needs `make relink`.
+- Adding, deleting, or renaming a file in a package needs `stow --restow <package>`
+  (`make relink` for `claude`).
+- Suite changes belong in [agent-suite](https://github.com/crallen/agent-suite); a
+  machine picks them up with `make update`, and `agent-suite dev enable <harness>
+  --source <checkout>` runs one harness from a working checkout.
 
 ## License
 

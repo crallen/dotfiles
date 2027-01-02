@@ -15,5 +15,5 @@ if git diff --cached --name-only -- agent-suite.lock | grep -q .; then
     exit 1
   fi
   git show :agent-suite.lock |
-    python3 "$(git rev-parse --show-toplevel)/scripts/bootstrap-agent-suite.py" verify-lock --lock-file - || exit
+    python3 -I "$(git rev-parse --show-toplevel)/scripts/bootstrap-agent-suite.py" verify-lock --lock-file - || exit
 fi

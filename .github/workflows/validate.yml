@@ -64,4 +64,8 @@ jobs:
           git diff --exit-code
           test -z "$(git status --porcelain --untracked-files=all -- antigravity claude codex)"
       - name: Install is idempotent
-        run: make install && make check
+        run: |
+          make install
+          make check
+          git diff --exit-code
+          test -z "$(git status --porcelain --untracked-files=all -- antigravity claude codex)"

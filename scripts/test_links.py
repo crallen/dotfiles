@@ -5,9 +5,8 @@ Every test builds a disposable dotfiles root (a fresh Git repository holding cop
 links.py, the Makefile, and .stowrc), a synthetic agent-suite tree in place of the
 submodule, and a disposable HOME. Nothing touches this checkout or the real home.
 
-Tests named `test_known_defect_*` pin behavior that is wrong today, as described in the
-spec's "Context and ownership" section. They pass against the current code so a fix
-shows up as a failure here; the task that fixes the defect flips the assertion.
+The failures described in the spec's "Context and ownership" section were first pinned
+here as known defects, then flipped into tests of the fixed behavior.
 
     python3 scripts/test_links.py
 """
@@ -545,7 +544,8 @@ class MakeRelink(SandboxTestCase):
         self.assertNotEqual(relink.returncode, 0, relink.stdout)
         self.assertIn("CONFLICT  codex", relink.stdout)
         self.assertIn("restowed  claude", relink.stdout)
-        self.assertIn("cannot stow", relink.stdout + relink.stderr)
+        # Stow 2.3 and 2.4 word the conflict differently; both name the path, outside the live check's "~/" lines.
+        self.assertRegex(relink.stdout + relink.stderr, r"(?m)^(?!\s*~/).*\.codex/skills/beta")
         self.assertIn("~/.codex/skills/alpha: missing", relink.stdout)
         self.assertEqual((self.box.home / ".codex/skills/beta").read_text(), "personal file\n")
 
@@ -588,7 +588,8 @@ class MakeRelink(SandboxTestCase):
         self.assertNotEqual(install.returncode, 0, install.stdout)
         self.assertIn("CONFLICT  codex", install.stdout)
         self.assertIn("stowed    claude", install.stdout)
-        self.assertIn("cannot stow", install.stdout + install.stderr)
+        # Stow 2.3 and 2.4 word the conflict differently; both name the path, outside the live check's "~/" lines.
+        self.assertRegex(install.stdout + install.stderr, r"(?m)^(?!\s*~/).*\.codex/skills/beta")
         self.assertIn("A real file sits at the target for: codex", install.stdout)
 
     def test_check_passes_the_selection_to_the_live_check(self) -> None:

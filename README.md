@@ -157,16 +157,72 @@ so before pulling it:
    A `.git` file pointing into `../.git/modules/agent-suite` means the checkout's
    history lives in this repo even when it looks clean.
 2. Keep an independent private copy outside this repo, Stow packages and
-   `~/.local/share/agent-suite`: clone without shared objects
-   (`git clone --no-local agent-suite ~/backup/agent-suite`), push every local
-   branch and stash into it, copy untracked and ignored work across, and compare
-   commit IDs and files before going on. Stop and preserve by hand if anything is
-   unaccounted for. Point any development override at that clone
-   (`agent-suite dev enable <harness> --source ~/backup/agent-suite`).
+   `~/.local/share/agent-suite`. From inside `agent-suite/`:
+
+   ```sh
+   mkdir -p -m 700 ~/backup && backup=~/backup/agent-suite
+   git clone --quiet --no-local . "$backup"
+   git push --quiet "$backup" 'refs/heads/*:refs/heads/*' HEAD:refs/heads/preserved-head
+   n=0; while git rev-parse --quiet --verify "stash@{$n}" >/dev/null; do
+     git push --quiet "$backup" "stash@{$n}:refs/heads/preserved-stash-$n"; n=$((n + 1)); done
+   git -C "$backup" checkout --quiet --detach preserved-head
+   git ls-files -z --others --modified | tar --null -T - -cf - | tar -xf - -C "$backup"
+   diff -r --exclude=.git . "$backup"
+   for ref in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+     [ "$(git rev-parse "$ref")" = "$(git -C "$backup" rev-parse "$ref")" ] || echo "MISSING $ref"; done
+   ```
+
+   The clone shares no objects with this repo. It receives every local branch,
+   the checked-out commit as `preserved-head` (a detached one included), each
+   stash as `preserved-stash-<n>`, and the untracked, ignored and uncommitted
+   files, which stay out of its history. `diff` and the last loop print nothing
+   when the copy is complete; if either prints anything, or another worktree
+   holds work, stop and preserve it by hand. Point any development override at
+   the copy (`agent-suite dev enable <harness> --source ~/backup/agent-suite`).
 3. Pull with recursion off:
    `git -c submodule.recurse=false pull --no-recurse-submodules`.
 4. Leave whatever remains in `agent-suite/` and `.git/modules/agent-suite` alone.
    Check it against your copy and remove it yourself only when you are sure.
+
+### Returning to the legacy Stow layout
+
+To go back to the submodule and Stow links of revision `b171aa2` after `make
+install` migrated a machine, first restore the Claude settings into the package,
+keeping any edits made since the migration. From the dotfiles checkout, copy the
+live file:
+
+```sh
+cp -p ~/.claude/settings.json claude/.claude/settings.json
+cmp ~/.claude/settings.json claude/.claude/settings.json
+```
+
+or, when the live file is gone, the newest backup the installer kept:
+
+```sh
+backup=$(ls -t ~/.local/state/agent-suite/backups/*/settings.json | head -n 1)
+cp -p "$backup" claude/.claude/settings.json
+cmp "$backup" claude/.claude/settings.json
+```
+
+If neither exists, or `cmp` reports a difference, stop: there is nothing verified
+to restore. Otherwise remove the suite's links, with a `--harness` for each harness
+the machine uses, link the settings back to the package and check it, then check
+out the legacy revision with recursion off and let its Makefile restow:
+
+```sh
+~/.local/bin/agent-suite uninstall --harness claude --harness codex --harness antigravity
+rm -f ~/.claude/settings.json
+ln -s ../dotfiles/claude/.claude/settings.json ~/.claude/settings.json
+cmp ~/.claude/settings.json claude/.claude/settings.json
+git -c submodule.recurse=false checkout --quiet --detach b171aa2
+make install && make relink
+```
+
+The relative link assumes the checkout is `~/dotfiles`; adjust it otherwise, since
+Stow ignores absolute links. Run the steps one at a time and stop at the first
+failure. The installed launcher and versions stay in `~/.local` unused; the
+installer's README describes removing them. Switching back to `main` and running
+`make install` migrates the machine again.
 
 ## What lives here
 

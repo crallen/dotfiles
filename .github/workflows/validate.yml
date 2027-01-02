@@ -84,3 +84,30 @@ jobs:
           make check
           git diff --exit-code
           test -z "$(git status --porcelain --untracked-files=all)"
+
+  # Section 4 of the agent-suite architecture spec: direct migration from the
+  # submodule layout, real restows, the return to legacy Stow and the
+  # preservation of submodule work, rehearsed in disposable homes and clones.
+  # The submodule's retirement waits on this job.
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The rehearsals start from the legacy revision, so they need full history.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y stow make
+      - run: command -v stow && command -v make && command -v git && python3 --version
+      - name: Rehearse the migration
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          python3 scripts/test_agent_suite.py 2>&1 | tee "$RUNNER_TEMP/test_agent_suite.log"
+          if grep -q 'skipped=' "$RUNNER_TEMP/test_agent_suite.log"; then
+            echo "::error::scripts/test_agent_suite.py skipped tests; every rehearsal must run in CI"
+            exit 1
+          fi

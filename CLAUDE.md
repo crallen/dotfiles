@@ -69,10 +69,12 @@ new default branch and rewrites the lock; commit that with the scope `agent-suit
 legacy `scripts/links.py` and its tests. Nothing in Make uses them; they remain so a
 machine that has not yet run the new `make install` keeps working, and the installer
 uses them as evidence when it adopts that machine's old links. A later change retires
-them. `README.md` holds the procedures users need before that: moving a machine from
-the submodule, recovering folded harness roots or Claude data written into the old
-links, and preserving local work in the submodule checkout before the retirement pull.
-Keep those in sync with the installer's behavior.
+them, and waits until `scripts/test_agent_suite.py` passes. `README.md` holds the
+procedures users need before that: moving a machine from the submodule, recovering
+folded harness roots or Claude data written into the old links, preserving local work
+in the submodule checkout before the retirement pull, and returning a migrated machine
+to the legacy Stow layout. Keep those in sync with the installer's behavior; the
+rehearsals run the preservation and return procedures straight from `README.md`.
 
 ## Claude settings
 
@@ -118,7 +120,13 @@ inapplicable is usually a real config already sitting at its target, not the pla
 
 Tests run in disposable homes and repositories: `scripts/test_make.py` covers Make and
 the hook with a fake launcher, `scripts/test_bootstrap_agent_suite.py` the bootstrap,
-and `scripts/test_links.py` the legacy `links.py`.
+and `scripts/test_links.py` the legacy `links.py`. `scripts/test_agent_suite.py`
+rehearses the migration end to end with real Stow, Make, Git and the pinned installer:
+from the legacy revision's own `make install` through the transition pull to the
+current one, restows, the return to legacy Stow, and the submodule checkout through the
+transition and retirement pulls. It needs the network, fails rather than skips without
+it, and commits this checkout's uncommitted and untracked changes into its disposable
+origin, so it tests the working tree.
 
 ## Conventions
 

@@ -247,7 +247,7 @@ def hook_commands(settings: dict) -> set[tuple[str, str, str]]:
     }
 
 
-def check_settings(quiet: bool) -> None:
+def check_settings(harnesses: list[str], quiet: bool) -> None:
     """The gitignored settings file exists and carries every deny rule and hook the example has.
 
     Stow says nothing when the file is missing, and the deny list guarding .env
@@ -256,9 +256,9 @@ def check_settings(quiet: bool) -> None:
     a machine that already has one. Other keys are machine-local by design and
     are not compared.
     """
-    if not (Path.home() / ".claude/skills").exists():
+    if "claude" not in harnesses:
         if not quiet:
-            print("  --    settings     claude not stowed")
+            print("  --    settings     claude not selected")
         return
     live, seed = ROOT / SETTINGS, ROOT / SETTINGS_SEED
     if not live.is_file():
@@ -366,7 +366,7 @@ def main() -> int:
         print(f"verifying live entries for {' '.join(harnesses) or 'no selected harness'}\n")
         checked = check_live(expected, harnesses, quiet)
     if not args.relink and not args.live:
-        check_settings(quiet)
+        check_settings(harnesses, quiet)
 
     if problems:
         print("\nproblems:")

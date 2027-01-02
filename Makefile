@@ -23,9 +23,9 @@ $(error unknown package name(s) in PACKAGES or packages.local: $(UNKNOWN_PACKAGE
 endif
 
 # The three harness names stay selectors: the selected ones reach the suite
-# installer as --harness arguments. codex and antigravity hold nothing Stow
-# links any more. claude still stows personal content (output styles), and its
-# .stow-local-ignore keeps the entries the installer owns out of Stow's hands.
+# installer as --harness arguments. codex and antigravity are names only, with
+# no package directory. claude still stows personal content (output styles), and
+# its .stow-local-ignore keeps the entries the installer owns out of Stow's hands.
 # t3code is not a stow package either: selecting it installs T3 Code's own
 # background service (see t3-service).
 HARNESSES    := $(filter antigravity claude codex,$(PACKAGES))

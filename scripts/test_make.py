@@ -29,8 +29,12 @@ OTHER_SHA = "0123456789abcdef0123456789abcdef01234567"
 HAS_STOW = shutil.which("stow") is not None
 HAS_MAKE = shutil.which("make") is not None
 
-# Stow packages copied as they are; the harness packages keep their tracked legacy links into agent-suite/.
-PACKAGES_COPIED = ("antigravity", "claude", "codex", "ghostty", "neovim", "starship", "tmux", "zsh")
+# Stow packages copied as they are. codex and antigravity are selectors with no package directory.
+PACKAGES_COPIED = ("claude", "ghostty", "neovim", "starship", "tmux", "zsh")
+
+# The suite links the claude package tracked before the submodule retired: package entry -> link target.
+LEGACY_CLAUDE_LINKS = {"skills": "../../agent-suite/skills", "agents": "../../agent-suite/platforms/claude/agents",
+                       "CLAUDE.md": "../../agent-suite/platforms/claude/CLAUDE.md"}
 
 FAKE_LAUNCHER = """\
 #!{python}
@@ -68,7 +72,6 @@ class Sandbox:
         for package in PACKAGES_COPIED:
             shutil.copytree(REPO / package, self.root / package, symlinks=True,
                             ignore=shutil.ignore_patterns("settings.json"))
-        (self.root / "agent-suite").mkdir()  # an uninitialized submodule: the legacy links dangle
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "initial")
@@ -289,9 +292,15 @@ class Install(SandboxTestCase):
         self.assertEqual(sorted(p.name for p in claude.iterdir()), ["output-styles"])
         self.assertEqual(sorted(p.name for p in (claude / "output-styles").iterdir()), ["eli5.md", "mine.md"])
 
+    def add_legacy_package_links(self) -> None:
+        """The claude package as a rollback to the transitional revision has it: the old links into agent-suite/."""
+        for name, target in LEGACY_CLAUDE_LINKS.items():
+            (self.box.root / "claude/.claude" / name).symlink_to(target)
+
     def test_claude_stows_only_personal_content_past_the_legacy_entries(self) -> None:
-        """The package still holds the legacy suite links and a settings file; Stow takes none of them."""
+        """The package holds the old suite links and a settings file; Stow takes none of them."""
         self.box.place_launcher()
+        self.add_legacy_package_links()
         (self.box.root / "claude/.claude/settings.json").write_text('{"synthetic": true}\n')
 
         result = self.box.make("install", PACKAGES="claude")
@@ -305,10 +314,12 @@ class Install(SandboxTestCase):
                          self.box.root / "claude/.claude/output-styles/eli5.md")
 
     def legacy_home_links(self, resolving: bool) -> dict[str, Path]:
-        """The links the old Stow layout left in ~/.claude, resolving through the submodule or dangling."""
+        """The links the old Stow layout left in ~/.claude, resolving through the package and the submodule
+        checkout, or dangling as they do once the package no longer holds the old links."""
         claude = self.box.home / ".claude"
         claude.mkdir()
         if resolving:
+            self.add_legacy_package_links()
             suite = self.box.root / "agent-suite"
             (suite / "skills/alpha").mkdir(parents=True)
             (suite / "platforms/claude/agents").mkdir(parents=True)
@@ -334,7 +345,6 @@ class Install(SandboxTestCase):
         self.assertTrue((claude / "output-styles/eli5.md").is_file())
         for name in legacy:
             (claude / name).unlink()
-            self.box.git("rm", "-q", "--cached", f"claude/.claude/{name}")
             (self.box.root / "claude/.claude" / name).unlink()
         self.assertExit(self.box.make("relink", PACKAGES="claude"), 0)
         self.assertEqual(sorted(p.name for p in claude.iterdir()), ["output-styles"])
@@ -375,11 +385,13 @@ class Install(SandboxTestCase):
 
         self.assertFailed(result)
         self.assertIn("SKIPPED   claude", result.stdout)
-        self.assertEqual(sorted(p.name for p in (self.box.root / "claude/.claude").iterdir()),
-                         ["CLAUDE.md", "agents", "output-styles", "skills"])
+        self.assertEqual(sorted(p.name for p in (self.box.root / "claude/.claude").iterdir()), ["output-styles"])
 
     def test_a_folded_gemini_root_gets_no_directory_inside_the_package(self) -> None:
+        """A formerly folded root leaves the package directory behind, holding only what the harness wrote."""
         self.box.place_launcher()
+        (self.box.root / "antigravity/.gemini").mkdir(parents=True)
+        (self.box.root / "antigravity/.gemini/settings.json").write_text('{"synthetic": true}\n')
         (self.box.home / ".gemini").symlink_to(self.box.root / "antigravity/.gemini")
         before = sorted(p.name for p in (self.box.root / "antigravity/.gemini").iterdir())
         self.box.make("install", PACKAGES="antigravity")
@@ -542,7 +554,7 @@ class Delegation(SandboxTestCase):
 
 
 class GitIgnore(unittest.TestCase):
-    """Claude runtime files in the package stay out of Git; personal content and the legacy links do not."""
+    """Runtime files in the harness packages, the old suite links and the residual checkout stay out of Git."""
 
     def ignored(self, path: str) -> bool:
         result = subprocess.run(["git", "-C", str(REPO), "check-ignore", "--no-index", "-q", path],
@@ -550,17 +562,52 @@ class GitIgnore(unittest.TestCase):
         self.assertIn(result.returncode, (0, 1), result.stderr)
         return result.returncode == 0
 
-    def test_runtime_files_in_the_claude_package_are_ignored(self) -> None:
+    def test_runtime_files_in_the_harness_packages_are_ignored(self) -> None:
         for path in ("claude/.claude/.credentials.json", "claude/.claude/history.jsonl",
-                     "claude/.claude/projects/x", "claude/.claude/settings.json", ".claude/worktrees/x"):
+                     "claude/.claude/projects/x", "claude/.claude/settings.json", ".claude/worktrees/x",
+                     "codex/.codex/auth.json", "codex/.codex/skills/.system/x/SKILL.md",
+                     "antigravity/.gemini/oauth_creds.json", "antigravity/.gemini/config/auth.json"):
             with self.subTest(path=path):
                 self.assertTrue(self.ignored(path))
 
-    def test_personal_content_and_tracked_links_are_not_ignored(self) -> None:
-        for path in ("claude/.claude/output-styles/x.md", "claude/.claude/CLAUDE.md", "claude/.claude/skills",
-                     "claude/.claude/agents", "claude/.stow-local-ignore"):
+    def test_the_old_suite_links_and_the_residual_checkout_are_ignored(self) -> None:
+        for path in ("claude/.claude/CLAUDE.md", "claude/.claude/skills", "claude/.claude/agents",
+                     "codex/.codex/AGENTS.md", "codex/.codex/skills/spec", "antigravity/.gemini/config/AGENTS.md",
+                     "antigravity/.gemini/config/hooks", "agent-suite/", "agent-suite/skills/spec/SKILL.md"):
+            with self.subTest(path=path):
+                self.assertTrue(self.ignored(path))
+
+    def test_personal_content_the_lock_and_the_stow_rules_are_not_ignored(self) -> None:
+        for path in ("claude/.claude/output-styles/x.md", "claude/.stow-local-ignore", "agent-suite.lock"):
             with self.subTest(path=path):
                 self.assertFalse(self.ignored(path))
+
+
+class Retirement(unittest.TestCase):
+    """This repository tracks no submodule and no second inventory of the suite's skills."""
+
+    def tracked(self) -> list[str]:
+        result = subprocess.run(["git", "-C", str(REPO), "ls-files", "--stage"], capture_output=True, text=True,
+                                check=True)
+        return result.stdout.splitlines()
+
+    def test_no_gitlink_gitmodules_or_suite_paths_are_tracked(self) -> None:
+        paths = [line.split("\t", 1)[1] for line in self.tracked()]
+        self.assertEqual([line for line in self.tracked() if line.startswith("160000 ")], [])
+        self.assertNotIn(".gitmodules", paths)
+        self.assertEqual([p for p in paths if p == "agent-suite" or p.startswith(("agent-suite/", "codex/",
+                                                                                 "antigravity/"))], [])
+
+    def test_no_tracked_link_leads_into_the_suite(self) -> None:
+        links = [line.split("\t", 1)[1] for line in self.tracked() if line.startswith("120000 ")]
+        into_suite = [p for p in links if "agent-suite" in os.readlink(REPO / p)]
+        self.assertEqual(into_suite, [])
+
+    def test_the_legacy_repair_script_is_gone_and_nothing_refers_to_it(self) -> None:
+        name = "links" + ".py"  # spelled apart so this file does not match itself
+        self.assertFalse((REPO / "scripts" / name).exists())
+        grep = subprocess.run(["git", "-C", str(REPO), "grep", "-l", "-F", name], capture_output=True, text=True)
+        self.assertEqual(grep.stdout, "")
 
 
 class PreCommitHook(SandboxTestCase):

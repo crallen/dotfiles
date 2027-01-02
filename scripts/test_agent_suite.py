@@ -2,22 +2,34 @@
 """Migration rehearsals: this repo's move from the agent-suite submodule to the pinned installer.
 
 Every scenario runs real GNU Stow, Make, Git and the pinned agent-suite
-installer in a disposable HOME against a disposable clone of this repository:
+installer in a disposable HOME against a disposable clone of this repository.
+Three revisions take part:
 
-- direct migration from the legacy layout (the submodule plus per-package
-  Stow links, set up by the legacy revision's own `make install`) through the
-  transition pull and the current `make install`, across the Section 4 matrix;
+- "legacy" (LEGACY below), the last revision that stowed the suite from the
+  submodule through per-package links;
+- "transition", the last revision that still tracked the submodule and those
+  package links while Make already delegated to the installer;
+- "current", this checkout's HEAD plus its uncommitted and untracked changes,
+  committed into the disposable origin: the submodule retired.
+
+The rehearsals cover:
+
+- migration from the legacy layout, set up by the legacy revision's own `make
+  install`, through the transition across the Section 4 matrix, then on to the
+  current revision;
+- a machine skipping the transition, pulling the current revision straight
+  from the legacy layout;
 - real Stow install and restow of Claude's personal content, with the legacy
   package entries present and then removed;
-- the documented return to legacy Stow;
+- the README's recovery procedures, the return to legacy Stow and the way
+  forward again;
 - the documented preservation of local work in the submodule checkout, and the
-  transition and retirement pulls under both `submodule.recurse` settings.
+  transition and retirement pulls under both `submodule.recurse` settings;
+- pin updates, offline rollback, a failed update and a development override.
 
-"Current" is this checkout's HEAD plus its uncommitted and untracked changes,
-committed into the disposable origin. "Legacy" is LEGACY below, the last revision
-that stowed the suite. The suite itself comes from a bare clone of the public
-repository, so these tests need the network, and fail loudly rather than skip
-without it, or without Stow, Make, Git or Python 3.12.
+The suite itself comes from a bare clone of the public repository, so these
+tests need the network, and fail loudly rather than skip without it, or without
+Stow, Make, Git or Python 3.12.
 
     python3 scripts/test_agent_suite.py
 """
@@ -39,7 +51,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SUITE_URL = "https://github.com/crallen/agent-suite.git"
 PIN = json.loads((REPO / "agent-suite.lock").read_text())["revision"]
-# The legacy arrangement: the submodule, its tracked package links and scripts/links.py.
+# The legacy arrangement: the submodule, its tracked package links and the old repair script.
 LEGACY = "b171aa2"
 ALL_PACKAGES = "antigravity claude codex ghostty neovim starship t3code tmux zsh"
 HARNESSES = ("claude", "codex", "antigravity")
@@ -132,13 +144,31 @@ class Fixtures:
                                "a shallow clone needs a full fetch (actions/checkout fetch-depth: 0)")
         self.legacy = found.stdout.strip()
         self.gitlink = _git("rev-parse", f"{self.legacy}:agent-suite", cwd=self.origin).stdout.strip()
-        for sha in (PIN, self.gitlink):
+        # The upstream default branch, and the pin's predecessor on it, which `make update` moves away from.
+        self.upstream = _git("rev-parse", "refs/heads/main", cwd=self.suite).stdout.strip()
+        self.previous = _git("rev-parse", f"{PIN}^1", cwd=self.suite).stdout.strip()
+        for sha in (PIN, self.gitlink, self.previous):
             _git("cat-file", "-e", f"{sha}^{{commit}}", cwd=self.suite)
+        _git("cat-file", "-e", f"{self.previous}:scripts/install_lock.py", cwd=self.suite)
+        self.transitional = self._find_transitional()
+        _git("update-ref", "refs/heads/transition", self.transitional, cwd=self.origin)
         self.current = self._commit_worktree()
-        _git("merge-base", "--is-ancestor", self.legacy, self.current, cwd=self.origin)
+        tracked = _git("ls-tree", self.current, "--", "agent-suite", ".gitmodules", cwd=self.origin).stdout
+        if tracked:
+            raise RuntimeError(f"the revision under test still tracks the submodule:\n{tracked}")
+        for older in (self.legacy, self.transitional):
+            _git("merge-base", "--is-ancestor", older, self.current, cwd=self.origin)
         _git("update-ref", "refs/heads/main", self.legacy, cwd=self.origin)
         _git("symbolic-ref", "HEAD", "refs/heads/main", cwd=self.origin)
-        self.retire = self._commit_retirement()
+
+    def _find_transitional(self) -> str:
+        """The newest first-parent ancestor of HEAD tracking both the submodule and agent-suite.lock."""
+        for sha in _git("rev-list", "--first-parent", "refs/heads/under-test", cwd=self.origin).stdout.split():
+            entries = _git("ls-tree", sha, "--", "agent-suite", "agent-suite.lock", cwd=self.origin).stdout
+            modes = {line.split("\t")[1]: line.split()[0] for line in entries.splitlines()}
+            if modes.get("agent-suite") == "160000" and "agent-suite.lock" in modes:
+                return sha
+        raise RuntimeError("no transitional revision (submodule plus agent-suite.lock) in HEAD's history")
 
     def _commit_worktree(self) -> str:
         """Commit this checkout's working tree onto its HEAD in the origin, as refs/heads/current."""
@@ -150,37 +180,18 @@ class Fixtures:
         untracked = _git("ls-files", "--others", "--exclude-standard", "-z", cwd=REPO).stdout.split("\0")
         for name in filter(None, changed + untracked):
             if name == "agent-suite" or name.startswith("agent-suite/"):
-                continue
+                continue  # the gitlink, handled below
             source, target = REPO / name, scratch / name
             if target.is_symlink() or target.is_file():
                 target.unlink()
             if source.is_symlink() or source.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target, follow_symlinks=False)
-        _git("add", "--all", "--", ".", ":!agent-suite", cwd=scratch)
+        if not _git("ls-files", "--", "agent-suite", cwd=REPO).stdout:  # retired in the index, not yet committed
+            _git("rm", "--cached", "--quiet", "--ignore-unmatch", "--", "agent-suite", cwd=scratch)
+        _git("add", "--all", "--", ".", cwd=scratch)
         _git("commit", "--quiet", "--allow-empty", "-m", "test: the working tree under test", cwd=scratch)
         _git("push", "--quiet", "origin", "HEAD:refs/heads/current", cwd=scratch)
-        return _git("rev-parse", "HEAD", cwd=scratch).stdout.strip()
-
-    def _commit_retirement(self) -> str:
-        """A stand-in for the retirement commit on top of current, as refs/heads/retire.
-
-        Only the index entry goes (`git rm --cached`), the .gitmodules entry is
-        edited explicitly, and the residual checkout is ignored.
-        """
-        scratch = self.tmp / "scratch"
-        _git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", self.current, cwd=scratch)
-        _git("rm", "--cached", "--quiet", "--", "agent-suite", cwd=scratch)
-        _git("config", "--file", ".gitmodules", "--remove-section", "submodule.agent-suite", cwd=scratch)
-        if not (scratch / ".gitmodules").read_text().strip():
-            _git("rm", "--quiet", "--force", "--", ".gitmodules", cwd=scratch)
-        else:
-            _git("add", ".gitmodules", cwd=scratch)
-        with open(scratch / ".gitignore", "a") as handle:
-            handle.write("\n# The residual submodule checkout.\n/agent-suite/\n")
-        _git("add", ".gitignore", cwd=scratch)
-        _git("commit", "--quiet", "-m", "test: retire the submodule", cwd=scratch)
-        _git("push", "--quiet", "origin", "HEAD:refs/heads/retire", cwd=scratch)
         return _git("rev-parse", "HEAD", cwd=scratch).stdout.strip()
 
 
@@ -249,18 +260,50 @@ class Machine:
     def git(self, *args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
         return _git(*args, cwd=cwd or self.root, env=self.env, check=check)
 
-    def make(self, *args: str, packages: str) -> subprocess.CompletedProcess[str]:
+    def make(self, *args: str, packages: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["make", "--no-print-directory", *args, f"PACKAGES={packages}"], cwd=self.root,
-                              env=self.env, capture_output=True, text=True, timeout=TIMEOUT)
+                              env=env or self.env, capture_output=True, text=True, timeout=TIMEOUT)
 
     def sh(self, script: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["sh", "-eu", "-c", script], cwd=cwd or self.root, env=self.env,
                               capture_output=True, text=True, timeout=TIMEOUT)
 
-    def transition(self, ref: str = "current") -> None:
-        """The documented transition pull: recursion off whatever the local default."""
+    def pull(self, ref: str) -> None:
+        """The documented pull: recursion off whatever the local default."""
         self.git("-c", "submodule.recurse=false", "pull", "--quiet", "--no-recurse-submodules", "--ff-only",
                  "origin", ref)
+
+    def transition(self) -> None:
+        """Pull the transitional revision: Make delegates to the installer, the package links still tracked."""
+        self.pull("transition")
+
+    def retire(self) -> None:
+        """Pull the revision under test, which no longer tracks the submodule or the package links."""
+        self.pull("current")
+
+    def lock_revision(self) -> str:
+        return json.loads((self.root / "agent-suite.lock").read_text())["revision"]
+
+    def set_lock(self, revision: str) -> None:
+        """Commit a pin the way the owner would, so `make update` and `make rollback` show a real diff."""
+        lock = self.root / "agent-suite.lock"
+        data = json.loads(lock.read_text())
+        data["revision"] = revision
+        lock.write_text(json.dumps(data, indent=2) + "\n")
+        self.git("commit", "--quiet", "-m", "test: pin", "--", "agent-suite.lock")
+
+    def offline(self) -> dict[str, str]:
+        """This machine's environment with every remote Git transport refused.
+
+        The installer runs Git with an allowlisted environment, so proxy variables never reach it; a `git`
+        first on PATH that forbids the remote protocols does.
+        """
+        shim = self.tmp / "offline-bin/git"
+        if not shim.exists():
+            real = shutil.which("git", path=self.env["PATH"])
+            self._script(shim, f'exec "{real}" -c protocol.https.allow=never -c protocol.http.allow=never '
+                               f'-c protocol.ssh.allow=never -c protocol.git.allow=never "$@"')
+        return {**self.env, "PATH": f"{shim.parent}:{self.env['PATH']}"}
 
     def t3_calls(self) -> list[str]:
         return self.t3_log.read_text().splitlines() if self.t3_log.exists() else []
@@ -330,18 +373,18 @@ def _tree_names(fixtures: Fixtures, revision: str, path: str) -> list[str]:
     return _git("ls-tree", "--name-only", f"{revision}:{path}", cwd=fixtures.suite).stdout.split()
 
 
-def expected_suite_entries(fixtures: Fixtures, harness: str) -> dict[str, str]:
-    """Home entry -> path in the pinned suite tree, for every entry the installer owns."""
+def expected_suite_entries(fixtures: Fixtures, harness: str, revision: str = PIN) -> dict[str, str]:
+    """Home entry -> path in the suite tree at `revision`, for every entry the installer owns."""
     if harness == "claude":
         entries = {".claude/CLAUDE.md": "platforms/claude/CLAUDE.md"}
         entries.update({f".claude/agents/{n}": f"platforms/claude/agents/{n}"
-                        for n in _tree_names(fixtures, PIN, "platforms/claude/agents")})
-        entries.update({f".claude/skills/{n}": f"skills/{n}" for n in _tree_names(fixtures, PIN, "skills")})
+                        for n in _tree_names(fixtures, revision, "platforms/claude/agents")})
+        entries.update({f".claude/skills/{n}": f"skills/{n}" for n in _tree_names(fixtures, revision, "skills")})
         return entries
     if harness == "codex":
         entries = {".codex/AGENTS.md": "platforms/codex/AGENTS.md"}
         entries.update({f".codex/skills/{n}": f"platforms/codex/skills/{n}"
-                        for n in _tree_names(fixtures, PIN, "platforms/codex/skills")})
+                        for n in _tree_names(fixtures, revision, "platforms/codex/skills")})
         return entries
     return {f".gemini/config/{n}": f"platforms/antigravity/{n}" for n in ("AGENTS.md", "skills", "hooks.json", "hooks")}
 
@@ -376,11 +419,11 @@ class RehearsalCase(unittest.TestCase):
     def assertFailed(self, result: subprocess.CompletedProcess[str]) -> None:
         self.assertNotEqual(result.returncode, 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
 
-    def assertSuiteInstalled(self, *harnesses: str) -> None:
-        """Every selected entry resolves into the pinned version, and never into the dotfiles clone."""
-        version = os.path.realpath(self.m.home / ".local/share/agent-suite/versions" / PIN)
+    def assertSuiteInstalled(self, *harnesses: str, revision: str = PIN) -> None:
+        """Every selected entry resolves into the version at `revision`, and never into the dotfiles clone."""
+        version = os.path.realpath(self.m.home / ".local/share/agent-suite/versions" / revision)
         for harness in harnesses:
-            for rel, src in expected_suite_entries(self.m.fx, harness).items():
+            for rel, src in expected_suite_entries(self.m.fx, harness, revision).items():
                 with self.subTest(harness=harness, entry=rel):
                     self.assertTrue(os.path.islink(self.m.home / rel), f"~/{rel} is not a link")
                     self.assertEqual(self.m.resolve(rel), os.path.realpath(os.path.join(version, src)))
@@ -447,7 +490,11 @@ class RehearsalCase(unittest.TestCase):
 
 
 class DirectMigrationTest(RehearsalCase):
-    """Legacy make install, the transition pull with recursion off, then the current make install."""
+    """Legacy make install, the transition pull with recursion off, then make install at the transition.
+
+    The package links still exist at the transition, so this is where the installer proves the whole legacy
+    chain; the current revision takes over from there.
+    """
 
     def test_complete_legacy_layout_migrates_every_harness_and_keeps_personal_content(self) -> None:
         payload = self.m.legacy_install()
@@ -469,6 +516,20 @@ class DirectMigrationTest(RehearsalCase):
             self.assertTrue(os.path.realpath(self.m.home / dotfile).startswith(str(self.m.root) + os.sep))
         self.assertExit(self.m.make("check", packages=ALL_PACKAGES), 0)
         self.assertEqual(self.m.git("status", "--porcelain", "--untracked-files=no").stdout, "")
+
+        # Then the retirement pull, and the current revision's make install finds nothing to migrate.
+        self.m.retire()
+        before = self.m.snapshot()
+        result = self.m.make("install", packages=ALL_PACKAGES)
+
+        self.assertExit(result, 0)
+        self.assertNotIn("adopt", result.stdout + result.stderr)
+        self.assertHomeUnchanged(before)
+        self.assertSuiteInstalled(*HARNESSES)
+        self.assertStylesResolve("personal.md")
+        self.assertExit(self.m.make("check", packages=ALL_PACKAGES), 0)
+        self.assertTrue((self.m.root / "agent-suite/skills").is_dir(), "the residual checkout was removed")
+        self.assertEqual(self.m.git("status", "--porcelain").stdout, "?? claude/.claude/output-styles/personal.md\n")
 
     def test_repeat_migration_changes_nothing(self) -> None:
         self.m.legacy_install()
@@ -578,20 +639,15 @@ class DirectMigrationTest(RehearsalCase):
             self.assertEqual((suite / rel).read_text(), text)
         self.assertLegacyLinks(*HARNESSES)
 
-    def test_skipped_transition_with_dangling_package_links_fails_closed(self) -> None:
-        """The machine jumps past the transition: the package links are gone, the checkout remains."""
+
+class SkippedTransitionTest(RehearsalCase):
+    """A legacy machine pulls the current revision directly: the package links are gone, so its links dangle."""
+
+    def test_claude_links_fail_closed_naming_the_residual_checkout(self) -> None:
         self.m.legacy_install()
         self.m.t3_log.unlink(missing_ok=True)
-        self.m.transition()
-        for harness, package in PACKAGE_ROOT.items():
-            for entry in (self.m.root / package).iterdir():
-                if entry.is_symlink():
-                    entry.unlink()
-            skills = self.m.root / package / "skills"
-            if harness == "codex":
-                for entry in skills.iterdir():
-                    if entry.is_symlink():
-                        entry.unlink()
+        self.m.retire()
+        self.assertFalse((self.m.root / "claude/.claude/skills").is_symlink())
         before = self.m.snapshot()
 
         result = self.m.make("install", packages=ALL_PACKAGES)
@@ -602,10 +658,10 @@ class DirectMigrationTest(RehearsalCase):
         self.assertIn(str(self.m.root / "agent-suite/skills"), output)
         self.assertIn(str(self.m.root / "agent-suite/platforms/claude/agents"), output)
 
-    def test_skipped_transition_without_the_submodule_checkout_fails_closed(self) -> None:
+    def test_without_the_checkout_claude_links_fail_closed(self) -> None:
         self.m.legacy_install()
         self.m.t3_log.unlink(missing_ok=True)
-        self.m.transition()
+        self.m.retire()
         suite = self.m.root / "agent-suite"
         for entry in suite.iterdir():
             if entry.is_dir() and not entry.is_symlink():
@@ -622,15 +678,58 @@ class DirectMigrationTest(RehearsalCase):
         for entry in ("skills", "agents"):
             self.assertIn(f"move only the link {self.m.home}/.claude/{entry} aside", output)
 
+    def test_the_other_harnesses_adopt_their_dangling_links(self) -> None:
+        """The literal legacy chain proves Codex and Antigravity links even with the package links gone."""
+        self.m.legacy_install()
+        self.m.retire()
+
+        result = self.m.make("install", packages="codex antigravity zsh")
+
+        self.assertExit(result, 0)
+        self.assertIn("adopted", result.stdout + result.stderr)
+        self.assertSuiteInstalled("codex", "antigravity")
+        self.assertPersonalPreserved()
+        for entry in ("skills", "agents", "CLAUDE.md"):  # unselected: left dangling, never adopted
+            self.assertTrue((self.m.home / ".claude" / entry).is_symlink())
+        self.assertExit(self.m.make("check", packages="codex antigravity zsh"), 0)
+
+    def test_claude_recovers_through_the_readme_relocation(self) -> None:
+        payload = self.m.legacy_install()
+        suite = self.m.root / "agent-suite"
+        children = {"skills/synced/note.md": ("skills/synced/note.md", "synthetic synced skill\n"),
+                    "platforms/claude/agents/my-agent.md": ("agents/my-agent.md", "synthetic personal agent\n")}
+        for rel, (_live, text) in children.items():
+            (suite / rel).parent.mkdir(parents=True, exist_ok=True)
+            (suite / rel).write_text(text)
+        self.m.retire()
+        self.assertFailed(self.m.make("install", packages=ALL_PACKAGES))
+
+        relocation = self.m.sh(readme_block(RELOCATE_CLAUDE))
+
+        self.assertExit(relocation, 0)
+        result = self.m.make("install", packages=ALL_PACKAGES)
+        self.assertExit(result, 0)
+        self.assertSuiteInstalled(*HARNESSES)
+        self.assertPersonalPreserved()
+        self.assertSettingsMigrated(payload)
+        for rel, (live, text) in children.items():
+            with self.subTest(child=live):
+                self.assertEqual((self.m.home / ".claude" / live).read_text(), text)
+                self.assertEqual((suite / rel).read_text(), text, "the checkout copy is left alone")
+        self.assertExit(self.m.make("check", packages=ALL_PACKAGES), 0)
+
     def test_runtime_files_in_the_harness_packages_stay_ignored(self) -> None:
-        self.m.transition()
+        self.m.retire()
         for rel in ("codex/.codex/auth.json", "antigravity/.gemini/auth.json",
-                    "antigravity/.gemini/config/auth.json", "claude/.claude/settings.json"):
+                    "antigravity/.gemini/config/auth.json", "claude/.claude/settings.json",
+                    "claude/.claude/.credentials.json", "agent-suite/scratch.md"):
             with self.subTest(path=rel):
                 (self.m.root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (self.m.root / rel).write_text('{"token": "synthetic-not-a-secret"}\n')
                 self.assertExit(self.m.git("check-ignore", "--quiet", "--", rel, check=False), 0)
         self.assertEqual(self.m.git("status", "--porcelain", "--untracked-files=all").stdout, "")
+        self.m.git("add", "--all")
+        self.assertEqual(self.m.git("diff", "--cached", "--name-only").stdout, "")
 
 
 # ---------------------------------------------------------------- real restows
@@ -647,7 +746,7 @@ class RestowTest(RehearsalCase):
                 self.assertFalse(resolved.startswith(str(self.m.root) + os.sep), f"~/.claude/{entry} -> {resolved}")
 
     def test_install_and_restow_with_legacy_entries_present_then_removed(self) -> None:
-        self.m.transition()  # a fresh machine on the current revision, legacy package links still tracked
+        self.m.transition()  # a fresh machine on the transition, legacy package links still tracked
         self.assertExit(self.m.make("install", packages="claude"), 0)
         self.assertClaudeStowedOnlyPersonal()
         # A package settings copy put back by hand is never stowed over the live file.
@@ -657,9 +756,9 @@ class RestowTest(RehearsalCase):
         self.assertClaudeStowedOnlyPersonal()
         self.assertEqual((self.m.home / ".claude/settings.json").read_bytes(), live)
 
+        self.m.retire()
         for entry in ("skills", "agents", "CLAUDE.md"):
-            self.m.git("rm", "--quiet", "--", f"claude/.claude/{entry}")
-        self.m.git("commit", "--quiet", "-m", "test: drop the legacy claude links")
+            self.assertFalse(os.path.lexists(self.m.root / "claude/.claude" / entry), entry)
 
         self.assertExit(self.m.make("relink", packages="claude"), 0)
         self.assertClaudeStowedOnlyPersonal()
@@ -677,12 +776,15 @@ class RestowTest(RehearsalCase):
         self.assertStylesResolve("personal.md")
         self.assertExit(self.m.make("relink", packages=ALL_PACKAGES), 0)
         self.assertStylesResolve("personal.md")
+        self.m.retire()
         self.assertExit(self.m.make("install", packages=ALL_PACKAGES), 0)
+        self.assertStylesResolve("personal.md")
+        self.assertExit(self.m.make("relink", packages=ALL_PACKAGES), 0)
         self.assertStylesResolve("personal.md")
         self.assertSuiteInstalled(*HARNESSES)
 
     def test_restow_keeps_claude_a_real_directory_when_it_holds_only_styles(self) -> None:
-        self.m.transition()
+        self.m.retire()
         (self.m.home / ".claude").mkdir()
         self.assertExit(self.m.make("stow", packages="claude"), 0)
         restow = subprocess.run(["stow", "--restow", "--no-folding", "claude"], cwd=self.m.root, env=self.m.env,
@@ -715,15 +817,18 @@ REVERSAL = "~/.local/bin/agent-suite uninstall"
 PRESERVE = "backup=$(mktemp -d ~/agent-suite-backup."
 FOLDED_ROOT = "pkg=codex/.codex root=~/.codex"
 RELOCATE_CLAUDE = "backup=$(mktemp -d ~/claude-entries."
+FORWARD = "forward=$(mktemp -d)"
 
 
 class RecoveryTest(RehearsalCase):
     """The README's recovery procedures for the layouts the installer refuses, run verbatim."""
 
     def test_folded_codex_root_recovers_through_the_readme_procedure(self) -> None:
-        self.m.transition()
+        self.m.retire()
         package = self.m.root / "codex/.codex"
+        package.mkdir(parents=True)  # what a folded root left behind: nothing in it is tracked any more
         tracked = self.m.git("ls-files", "--", "codex/.codex").stdout
+        self.assertEqual(tracked, "")
         codex = self.m.home / ".codex"
         codex.symlink_to(os.path.relpath(package, self.m.home))
         runtime = {"auth.json": '{"token": "synthetic-not-a-secret"}\n', "config.toml": 'model = "synthetic"\n',
@@ -815,20 +920,26 @@ class ReversalTest(RehearsalCase):
     """The documented return to legacy Stow, after a completed migration."""
 
     def migrate(self) -> bytes:
+        """Migrated through the transition, then on the current revision."""
         payload = self.m.legacy_install()
         self.m.transition()
         self.assertExit(self.m.make("install", packages=ALL_PACKAGES), 0)
+        self.m.retire()
+        self.assertExit(self.m.make("install", packages=ALL_PACKAGES), 0)
         return payload
 
-    def reverse(self, settings_step: str) -> subprocess.CompletedProcess[str]:
-        """The README steps in order, stopping at the first failure; make reads PACKAGES from the environment."""
-        script = readme_block(settings_step) + readme_block(REVERSAL)
-        self.assertIn(f"checkout --quiet --detach {LEGACY}", script)
+    def run_readme(self, *first_lines: str) -> subprocess.CompletedProcess[str]:
+        """README blocks in order, stopping at the first failure; make reads PACKAGES from the environment."""
+        script = "".join(readme_block(line) for line in first_lines)
         self.m.env["PACKAGES"] = ALL_PACKAGES
         try:
             return self.m.sh(script)
         finally:
             self.m.env.pop("PACKAGES")
+
+    def reverse(self, settings_step: str) -> subprocess.CompletedProcess[str]:
+        self.assertIn(f"checkout --quiet --detach {LEGACY}", readme_block(REVERSAL))
+        return self.run_readme(settings_step, REVERSAL)
 
     def assertLegacyRestored(self, settings: bytes) -> None:
         self.assertLegacyLinks(*HARNESSES)
@@ -851,9 +962,11 @@ class ReversalTest(RehearsalCase):
         self.assertExit(result, 0)
         self.assertLegacyRestored(newer)
 
-        # And forward again: the current revision migrates the restored layout.
-        self.m.git("-c", "submodule.recurse=false", "checkout", "--quiet", "main")
-        self.assertExit(self.m.make("install", packages=ALL_PACKAGES), 0)
+        # And forward again, through the README: main no longer holds the package links that prove the legacy
+        # ones, so its installer adopts them from the legacy checkout before main is checked out.
+        forward = self.run_readme(FORWARD)
+        self.assertExit(forward, 0)
+        self.assertEqual(self.m.git("rev-parse", "HEAD").stdout.strip(), self.m.fx.current)
         self.assertSuiteInstalled(*HARNESSES)
         self.assertFalse(live.is_symlink())
         self.assertEqual(live.read_bytes(), newer)
@@ -879,6 +992,98 @@ class ReversalTest(RehearsalCase):
         self.assertFailed(result)
         self.assertHomeUnchanged(before, skip_installer=False)
         self.assertEqual(self.m.git("rev-parse", "HEAD").stdout.strip(), self.m.fx.current)
+
+
+# ---------------------------------------------------------------- versions and development
+
+
+class VersionsTest(RehearsalCase):
+    """The pin moves only through make update and make rollback; a development override leaves it alone."""
+
+    PACKAGES = "claude codex zsh"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.m.retire()
+
+    def test_update_then_offline_rollback_rewrite_the_pin(self) -> None:
+        fx = self.m.fx
+        self.m.set_lock(fx.previous)
+        self.assertExit(self.m.make("install", packages=self.PACKAGES), 0)
+        self.assertSuiteInstalled("claude", "codex", revision=fx.previous)
+
+        update = self.m.make("update", packages=self.PACKAGES)
+
+        self.assertExit(update, 0)
+        self.assertEqual(self.m.lock_revision(), fx.upstream)
+        self.assertIn(f'+  "revision": "{fx.upstream}"', update.stdout)
+        self.assertIn("git add agent-suite.lock", update.stdout)
+        self.assertSuiteInstalled("claude", "codex", revision=fx.upstream)
+        self.assertEqual(self.m.git("diff", "--cached", "--name-only").stdout, "", "update staged the pin")
+        self.assertExit(self.m.make("check", packages=self.PACKAGES), 0)
+
+        rollback = self.m.make("rollback", packages=self.PACKAGES, env=self.m.offline())
+
+        self.assertExit(rollback, 0)
+        self.assertEqual(self.m.lock_revision(), fx.previous)
+        self.assertEqual(self.m.git("status", "--porcelain", "--untracked-files=no").stdout, "",
+                         "rollback did not restore the committed pin")
+        self.assertSuiteInstalled("claude", "codex", revision=fx.previous)
+        self.assertExit(self.m.make("check", packages=self.PACKAGES, env=self.m.offline()), 0)
+
+        # Forward again to an explicit retained revision, still offline.
+        rollback = self.m.make("rollback", f"REV={fx.upstream}", packages=self.PACKAGES, env=self.m.offline())
+        self.assertExit(rollback, 0)
+        self.assertEqual(self.m.lock_revision(), fx.upstream)
+        self.assertSuiteInstalled("claude", "codex", revision=fx.upstream)
+
+    def test_a_failed_update_keeps_the_pin_and_a_working_installation(self) -> None:
+        self.assertExit(self.m.make("install", packages=self.PACKAGES), 0)
+        before = self.m.snapshot()
+
+        update = self.m.make("update", packages=self.PACKAGES, env=self.m.offline())
+
+        self.assertFailed(update)
+        self.assertIn("agent-suite.lock unchanged.", update.stdout)
+        self.assertEqual(self.m.lock_revision(), PIN)
+        self.assertHomeUnchanged(before)
+        self.assertSuiteInstalled("claude", "codex")
+        self.assertExit(self.m.make("check", packages=self.PACKAGES, env=self.m.offline()), 0)
+
+    def test_a_development_override_changes_one_harness_and_never_the_pin(self) -> None:
+        self.assertExit(self.m.make("install", packages=self.PACKAGES), 0)
+        checkout = self.m.home / "projects/agent-suite"
+        self.m.git("clone", "--quiet", str(self.m.fx.suite), str(checkout), cwd=self.m.home)
+        self.m.git("switch", "--quiet", "-c", "my-change", PIN, cwd=checkout)
+        launcher = str(self.m.home / ".local/bin/agent-suite")
+        agent_suite = lambda *args: subprocess.run([launcher, *args], cwd=checkout, env=self.m.env,  # noqa: E731
+                                                   capture_output=True, text=True, timeout=TIMEOUT)
+
+        self.assertExit(agent_suite("dev", "enable", "codex", "--source", str(checkout)), 0)
+        self.assertExit(self.m.make("repair", packages=self.PACKAGES), 0)
+
+        skill = self.m.home / ".codex/skills/spec/SKILL.md"
+        self.assertTrue(os.path.realpath(skill).startswith(str(checkout) + os.sep), os.path.realpath(skill))
+        (checkout / "skills/spec/SKILL.md").write_text((checkout / "skills/spec/SKILL.md").read_text() +
+                                                       "\nsynthetic development edit\n")
+        self.assertIn("synthetic development edit", skill.read_text())
+        self.assertSuiteInstalled("claude")
+        self.assertEqual(self.m.lock_revision(), PIN)
+        self.assertEqual(self.m.git("status", "--porcelain").stdout, "")
+        self.assertExit(self.m.make("check", packages=self.PACKAGES), 0)
+        status = self.m.make("status", packages=self.PACKAGES)
+        self.assertExit(status, 0)
+        self.assertRegex(status.stdout, r"codex: development")
+        self.assertRegex(status.stdout, rf"claude: stable {PIN}")
+
+        self.assertExit(agent_suite("dev", "disable", "codex"), 0)
+
+        self.assertSuiteInstalled("claude", "codex")
+        self.assertNotIn("synthetic development edit", skill.read_text())
+        self.assertIn("synthetic development edit", (checkout / "skills/spec/SKILL.md").read_text())
+        self.assertEqual(self.m.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), PIN)
+        self.assertEqual(self.m.lock_revision(), PIN)
+        self.assertExit(self.m.make("check", packages=self.PACKAGES), 0)
 
 
 # ---------------------------------------------------------------- checkout relocation
@@ -939,15 +1144,20 @@ class RelocationTest(RehearsalCase):
         return backups[0]
 
     def pull_through_retirement(self, recurse: str) -> dict[str, object]:
+        """The transition pull, then the real retirement: the revision under test."""
         self.m.git("config", "submodule.recurse", recurse)
         before = self.checkout_state()
-        self.m.transition("current")
+        modules = self.m.git("for-each-ref", "--format=%(refname) %(objectname)",
+                             cwd=self.m.root / ".git/modules/agent-suite").stdout
+        self.m.transition()
         self.assertEqual(self.checkout_state(), before)
-        self.m.transition("retire")
-        self.assertEqual(self.m.git("rev-parse", "HEAD").stdout.strip(), self.m.fx.retire)
+        self.m.retire()
+        self.assertEqual(self.m.git("rev-parse", "HEAD").stdout.strip(), self.m.fx.current)
         self.assertEqual(self.checkout_state(), before)
-        self.assertTrue((self.m.root / ".git/modules/agent-suite").is_dir())
+        self.assertEqual(self.m.git("for-each-ref", "--format=%(refname) %(objectname)",
+                                    cwd=self.m.root / ".git/modules/agent-suite").stdout, modules)
         self.assertEqual(self.m.git("status", "--porcelain").stdout, "", "the residual checkout is not ignored")
+        self.assertExit(self.m.git("check-ignore", "--quiet", "agent-suite/", check=False), 0)
         self.assertEqual(self.m.git("ls-files", "--", "agent-suite", ".gitmodules").stdout, "")
         return before
 

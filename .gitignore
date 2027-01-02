@@ -14,14 +14,11 @@ claude/.claude/settings.json
 /.claude/
 
 # Claude runtime state if ~/.claude is ever folded into the package: credentials,
-# projects/, history and caches. Track only personal content (output-styles) and
-# the legacy suite links, which stay until the submodule retires; settings.json
-# stays ignored above.
+# projects/, history and caches. Track only personal content (output-styles);
+# settings.json stays ignored above, and so do the old suite links, so they are
+# never restaged.
 claude/.claude/*
 !claude/.claude/output-styles/
-!claude/.claude/CLAUDE.md
-!claude/.claude/agents
-!claude/.claude/skills
 
 # Python
 __pycache__/
@@ -34,21 +31,13 @@ __pycache__/
 htmlcov/
 *.egg-info/
 
-# Codex runtime state. On a machine where ~/.codex was once a folded stow link to
-# codex/.codex, Codex wrote its auth token, databases, logs, and caches into this package.
-# Track only the legacy AGENTS.md and skill links; Codex's bundled .system skills are its own.
-codex/.codex/*
-!codex/.codex/AGENTS.md
-!codex/.codex/skills/
-codex/.codex/skills/.system/
+# Harness runtime state. On a machine where ~/.codex, ~/.gemini or ~/.gemini/config
+# was once a folded stow link into these packages, the harness wrote its auth token,
+# databases, logs and caches here. Nothing in either package is tracked.
+codex/.codex/
+antigravity/.gemini/
 
-# Antigravity runtime state if ~/.gemini or ~/.gemini/config is ever folded by stow.
-# make install creates ~/.gemini/config as a real directory first, and these rules
-# guard against credentials or runtime files ever landing in the package.
-antigravity/.gemini/*
-!antigravity/.gemini/config/
-antigravity/.gemini/config/*
-!antigravity/.gemini/config/AGENTS.md
-!antigravity/.gemini/config/skills
-!antigravity/.gemini/config/hooks.json
-!antigravity/.gemini/config/hooks
+# The residual checkout of the retired agent-suite submodule. Pulling the
+# retirement leaves it, and any local work in it, in place; this keeps it from
+# being restaged.
+/agent-suite/

@@ -20,34 +20,32 @@ env:
   PACKAGES: antigravity claude codex ghostty neovim starship tmux zsh
 
 jobs:
-  links:
+  unit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y stow make
-      # test_links.py skips its Stow and Make tests when a tool is missing, so
+      # test_make.py skips its Stow and Make tests when a tool is missing, so
       # a missing tool would pass green; fail here instead, and on any skip.
       - run: command -v stow && command -v make && command -v git
-      - name: Run link, Make and hook tests
+      - name: Run Make and hook tests
         run: |
           set -o pipefail
-          for suite in scripts/test_links.py scripts/test_make.py; do
-            python3 "$suite" 2>&1 | tee "$RUNNER_TEMP/$(basename "$suite").log"
-            if grep -q 'skipped=' "$RUNNER_TEMP/$(basename "$suite").log"; then
-              echo "::error::$suite skipped tests; every test must run in CI"
-              exit 1
-            fi
-          done
+          python3 scripts/test_make.py 2>&1 | tee "$RUNNER_TEMP/test_make.log"
+          if grep -q 'skipped=' "$RUNNER_TEMP/test_make.log"; then
+            echo "::error::scripts/test_make.py skipped tests; every test must run in CI"
+            exit 1
+          fi
       - name: Run suite bootstrap tests
         run: python3 scripts/test_bootstrap_agent_suite.py
 
   integration:
     runs-on: ubuntu-latest
     steps:
-      # No submodule: make install retrieves the pinned installer from the
-      # public agent-suite repository over HTTPS.
+      # make install retrieves the pinned installer from the public
+      # agent-suite repository over HTTPS.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -89,10 +87,11 @@ jobs:
           git diff --exit-code
           test -z "$(git status --porcelain --untracked-files=all)"
 
-  # Section 4 of the agent-suite architecture spec: direct migration from the
-  # submodule layout, real restows, the return to legacy Stow and the
-  # preservation of submodule work, rehearsed in disposable homes and clones.
-  # The submodule's retirement waits on this job.
+  # Section 4 of the agent-suite architecture spec: migration from the legacy
+  # submodule layout and from the transitional revision to this one, real
+  # restows, the return to legacy Stow, the preservation of work in the old
+  # submodule checkout, and pin updates, rollback and development overrides,
+  # rehearsed in disposable homes and clones.
   migration:
     runs-on: ubuntu-latest
     timeout-minutes: 35

@@ -5,9 +5,11 @@ the agent suite this machine installs. Read this before changing files here.
 
 ## How this repo is structured
 
-Each top-level directory is a **Stow package**. Its internal layout mirrors the path
-relative to the home directory, because `.stowrc` sets `--target=~`. Applying a package
-symlinks its contents into `~`.
+Each package directory is a **Stow package**: its internal layout mirrors the path
+relative to the home directory, because `.stowrc` sets `--target=~`, and applying it
+symlinks its contents into `~`. The other top-level directories are not packages:
+`scripts/` holds the suite bootstrap and the tests, `docs/` the specs, and `.github/`
+and `.githooks/` the CI workflow and Git hooks.
 
 | Package | Symlinks to |
 |---|---|

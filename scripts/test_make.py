@@ -263,6 +263,32 @@ class Install(SandboxTestCase):
         self.assertExit(self.box.make("install", PACKAGES="claude t3code"), 0)
         self.assertEqual((self.box.home / "t3.log").read_text(), "service install\n")
 
+    def test_claude_stows_only_allowed_personal_content_past_runtime_files(self) -> None:
+        """Runtime files that land in the package, and Stow's own default ignores, never reach ~/.claude."""
+        self.box.place_launcher()
+        package = self.box.root / "claude/.claude"
+        (package / ".credentials.json").write_text('{"token": "synthetic"}\n')
+        (package / "history.jsonl").write_text("{}\n")
+        (package / "projects/x").mkdir(parents=True)
+        (package / "projects/x/session.jsonl").write_text("{}\n")
+        (package / "output-styles/mine.md").write_text("# mine\n")
+        (package / "output-styles/mine.md~").write_text("backup\n")
+        (package / "output-styles/.#mine.md").write_text("lock\n")
+        (package / "output-styles/.git").mkdir()
+        (package / "output-styles/.git/config").write_text("[core]\n")
+
+        preview = subprocess.run(["stow", "-n", "-v", "--no-folding", "claude"], cwd=self.box.root,
+                                 env=self.box.env, capture_output=True, text=True)
+        linked = sorted(line.split()[1] for line in preview.stderr.splitlines() if line.startswith("LINK:"))
+        self.assertEqual(linked, [".claude/output-styles/eli5.md", ".claude/output-styles/mine.md"],
+                         preview.stderr)
+
+        self.assertExit(self.box.make("install", PACKAGES="claude"), 0)
+
+        claude = self.box.home / ".claude"
+        self.assertEqual(sorted(p.name for p in claude.iterdir()), ["output-styles"])
+        self.assertEqual(sorted(p.name for p in (claude / "output-styles").iterdir()), ["eli5.md", "mine.md"])
+
     def test_claude_stows_only_personal_content_past_the_legacy_entries(self) -> None:
         """The package still holds the legacy suite links and a settings file; Stow takes none of them."""
         self.box.place_launcher()

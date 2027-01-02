@@ -30,3 +30,8 @@ _darcs
 ^/\.claude/skills$
 ^/\.claude/agents$
 ^/\.claude/CLAUDE\.md$
+
+# Everything else under .claude is ignored too: Stow links only the personal
+# content allowed here, so runtime files that land in the package (credentials,
+# projects/, history.jsonl) never reach ~/.claude. Stow uses Perl regexes.
+^/\.claude/(?!output-styles(/|$)).+

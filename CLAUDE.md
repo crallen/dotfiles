@@ -53,7 +53,9 @@ the active one, and puts its launcher at `~/.local/bin/agent-suite`.
 
 `scripts/bootstrap-agent-suite.py` is the only way Make reaches it. It validates the
 lock before fetching or running anything, does nothing when no harness is selected,
-runs the installed launcher by absolute path when there is one, and otherwise, for
+runs the installed launcher by absolute path when there is one (refusing anything at
+that path that is not the suite's own launcher, such as a link or a pipx script of
+the same name), and otherwise, for
 `install` only, retrieves the pinned commit into temporary storage, verifies it is on
 the suite's default branch, and runs its installer. It never writes the lock.
 
@@ -84,7 +86,10 @@ enables describes the box, not the repo. The installer seeds it from the suite's
 old layout moves the gitignored `claude/.claude/settings.json` into a private local
 file. `make check` fails when required deny rules or hooks are missing from it.
 `.gitignore` keeps `claude/.claude/settings.json`, and the runtime state a folded
-`~/.codex` or `~/.gemini` once wrote into those packages, out of Git.
+`~/.claude`, `~/.codex` or `~/.gemini` once wrote into those packages, out of Git;
+in the `claude` package it tracks only `output-styles/` and the legacy links. Its
+`.stow-local-ignore` is an allowlist the same way, so Stow links only
+`output-styles/`.
 
 ## Managing it
 
@@ -102,14 +107,20 @@ make relink    # repair, then restow claude
 
 `make install` fails, skipping Stow and the service, when the suite step fails; Claude
 is never stowed after a skipped or failed harness setup. Stow conflicts are reported
-with Stow's own diagnostic and fail the target. Every delegated exit code reaches the
-caller. `update` and `rollback` print the lock diff but never stage or commit it.
+with Stow's own diagnostic and fail the target. Every delegated failure fails the
+target, with the installer's own message and exit code printed; Make itself exits 2.
+`update` and `rollback` print the lock diff but never stage or commit it. `DRY_RUN=1`
+previews `install`, `update`, `rollback`, `repair` and `relink`: the suite gets
+`--dry-run`, Stow gets `-n`, and nothing else runs. Package names from `PACKAGES` or
+`packages.local` must each be one of the packages, and `REV` a full commit ID; both
+reach recipes only after that check, and `PYTHON` and `REV` only through the
+environment.
 
 `make hooks` points this repo at `.githooks`; `make install` does it for you. The
 pre-commit hook runs any clone-local `.git/hooks/pre-commit` first, then, when the
 commit changes `agent-suite.lock`, validates the staged lock's format and repository
-offline. It needs no installation and only warns when the staged pin differs from the
-installed version. `make check` warns when `core.hooksPath` is unset.
+offline, on any Python 3. It needs no installation and only warns when the staged pin
+differs from the installed version. `make check` warns when `core.hooksPath` is unset.
 
 **Not every package belongs on every machine.** `make` acts on all of them unless a
 `packages.local` file names the subset this machine wants — one name per line,
@@ -123,10 +134,13 @@ the hook with a fake launcher, `scripts/test_bootstrap_agent_suite.py` the boots
 and `scripts/test_links.py` the legacy `links.py`. `scripts/test_agent_suite.py`
 rehearses the migration end to end with real Stow, Make, Git and the pinned installer:
 from the legacy revision's own `make install` through the transition pull to the
-current one, restows, the return to legacy Stow, and the submodule checkout through the
-transition and retirement pulls. It needs the network, fails rather than skips without
-it, and commits this checkout's uncommitted and untracked changes into its disposable
-origin, so it tests the working tree.
+current one, restows, the README's recovery of folded roots and of Claude data written
+into the old links, a redirected legacy link, the return to legacy Stow, and the
+submodule checkout through the transition and retirement pulls. It needs the network,
+fails rather than skips without it, and commits this checkout's uncommitted and
+untracked changes into its disposable origin, so it tests the working tree. An
+interrupted settings replacement and its recovery are covered by the installer's own
+tests (`scripts/test_install_adoption.py` in agent-suite), not repeated here.
 
 ## Conventions
 

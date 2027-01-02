@@ -6,11 +6,21 @@
 # installed launcher (~/.local/bin/agent-suite), or on a fresh machine the
 # pinned installer itself. Make selects harnesses and stows everything else.
 
+# The checkout this Makefile belongs to, wherever make runs from.
+ROOT      := $(patsubst %/,%,$(dir $(realpath $(lastword $(MAKEFILE_LIST)))))
+SUBMAKE   := $(MAKE) --no-print-directory -C "$(ROOT)"
+
 # Every package in the repo. A machine that wants only some of them writes those
 # names into packages.local (gitignored, one line or one per line); machines with
 # no such file get everything. Override for a single run with `make PACKAGES=...`.
 ALL       := antigravity claude codex ghostty neovim starship t3code tmux zsh
-PACKAGES  ?= $(shell cat packages.local 2>/dev/null || echo $(ALL))
+PACKAGES  ?= $(shell cat "$(ROOT)/packages.local" 2>/dev/null || echo $(ALL))
+
+# Recipes put package names into the shell, so every word must be one of ALL.
+UNKNOWN_PACKAGES := $(filter-out $(ALL),$(PACKAGES))
+ifneq ($(strip $(UNKNOWN_PACKAGES)),)
+$(error unknown package name(s) in PACKAGES or packages.local: $(UNKNOWN_PACKAGES) (known: $(ALL)))
+endif
 
 # The three harness names stay selectors: the selected ones reach the suite
 # installer as --harness arguments. codex and antigravity hold nothing Stow
@@ -33,19 +43,24 @@ ROOT_antigravity := .gemini/config
 # writes its runtime files wherever ~/.claude leads.
 STOW_FLAGS_claude := --no-folding
 
+# PYTHON and REV reach recipes through the environment, quoted, never as
+# shell text. -I: the bootstrap needs nothing from PYTHON* variables, the user
+# site directory or its own directory on sys.path.
 PYTHON    ?= python3
+export PYTHON REV
 LOCK      := agent-suite.lock
-SUITE     := $(PYTHON) scripts/bootstrap-agent-suite.py --dotfiles-root "$(CURDIR)" --lock-file "$(CURDIR)/$(LOCK)"
-# DRY_RUN=1 previews update, rollback and repair; REV=<sha> names the retained
-# version rollback returns to.
+SUITE      = "$$PYTHON" -I "$(ROOT)/scripts/bootstrap-agent-suite.py" --dotfiles-root "$(ROOT)" --lock-file "$(ROOT)/$(LOCK)"
+# DRY_RUN=1 previews install, update, rollback, repair and relink; REV=<sha>
+# names the retained version rollback returns to. DRY_RUN only selects a fixed
+# flag; its value never reaches the shell.
 DRY_ARG   := $(if $(DRY_RUN),--dry-run)
-REV_ARG   := $(if $(REV),--revision "$(REV)")
+STOW_N    := $(if $(DRY_RUN),-n)
 
 # ~/.zsh_secrets holds credentials, so it lives only in ~ and never in the repo.
 # Install seeds it from the commented example under umask 077, giving mode 600 —
 # .zshrc refuses to source it any wider — and never touches one already there.
 SECRETS      := $(HOME)/.zsh_secrets
-SECRETS_SEED := zsh/.zsh_secrets.example
+SECRETS_SEED := $(ROOT)/zsh/.zsh_secrets.example
 
 .DEFAULT_GOAL := help
 .PHONY: help install check status update rollback repair relink seed-secrets harness-roots stow t3-service hooks lock-diff
@@ -55,32 +70,41 @@ help: ## Show this help
 	  | awk -F':.*?## ' '{printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
 	@echo
 	@echo "  PACKAGES=\"claude zsh\"  select packages for one run (else packages.local, else all)"
-	@echo "  DRY_RUN=1             preview update, rollback or repair without changing anything"
-	@echo "  REV=<sha>             the retained version 'make rollback' returns to"
+	@echo "  DRY_RUN=1             preview install, update, rollback, repair or relink: the suite runs with"
+	@echo "                        --dry-run and changes no harness (it may still store the pinned version"
+	@echo "                        under ~/.local/share/agent-suite), Stow runs with -n, and secrets, hooks,"
+	@echo "                        harness roots and the T3 Code service are left alone"
+	@echo "  REV=<sha>             the retained version 'make rollback' returns to (a full commit ID)"
 
 # The suite step runs before Stow and the service. When it fails, including a
 # migration it refuses and leaves for you to finish by hand, nothing is stowed
 # and the service is left alone, so Stow never claims what the installer owns.
 install: ## Seed secrets, wire hooks, install the selected harnesses from the pin, then stow the rest and install the T3 Code service
-	@$(MAKE) --no-print-directory seed-secrets
-	@$(MAKE) --no-print-directory hooks
-	@$(MAKE) --no-print-directory harness-roots
-	@$(SUITE) install $(HARNESS_ARGS); status=$$?; \
+ifeq ($(DRY_RUN),)
+	@$(SUBMAKE) seed-secrets
+	@$(SUBMAKE) hooks
+	@$(SUBMAKE) harness-roots
+endif
+	@$(SUITE) install $(HARNESS_ARGS) -- $(DRY_ARG); status=$$?; \
 	if [ $$status -ne 0 ]; then \
 	  echo; echo "agent-suite install failed (exit $$status), so Stow and the T3 Code service were skipped."; \
 	  echo "Fix what it reported above, then run 'make install' again."; \
 	  exit $$status; \
 	fi
-	@$(MAKE) --no-print-directory stow
-	@$(MAKE) --no-print-directory t3-service
+	@$(SUBMAKE) stow
+ifeq ($(DRY_RUN),)
+	@$(SUBMAKE) t3-service
+else
+	@echo "  DRY_RUN   secrets, hooks, harness roots and the T3 Code service left alone"
+endif
 
 check: ## Validate the pin and verify every selected harness against it, without repairing
 	@$(SUITE) check $(HARNESS_ARGS)
-	@if [ "$$(git config core.hooksPath)" != ".githooks" ]; then \
+	@if [ "$$(git -C "$(ROOT)" config core.hooksPath)" != ".githooks" ]; then \
 	  echo "  warn  core.hooksPath is not .githooks — run 'make hooks'"; fi
 
 status: ## Show stowed packages, the T3 Code service, and suite health and overrides
-	@for p in $(ALL); do \
+	@cd "$(ROOT)" || exit 1; for p in $(ALL); do \
 	  case " $(PACKAGES) " in *" $$p "*) ;; *) printf "  %-12s %s\n" "$$p" "skipped here"; continue ;; esac; \
 	  case "$$p" in antigravity|codex) printf "  %-12s %s\n" "$$p" "agent-suite, below"; continue ;; esac; \
 	  if [ "$$p" = t3code ]; then \
@@ -103,14 +127,19 @@ status: ## Show stowed packages, the T3 Code service, and suite health and overr
 # even when the operation fails.
 update: ## Install the upstream default branch for every stable harness, rewrite the pin, and show it to commit
 	@$(SUITE) update $(HARNESS_ARGS) -- $(DRY_ARG); status=$$?; \
-	$(MAKE) --no-print-directory lock-diff; exit $$status
+	$(SUBMAKE) lock-diff; exit $$status
 
 rollback: ## Return to the previous stable version, or REV=<sha>, rewrite the pin, and show it to commit
-	@$(SUITE) rollback $(HARNESS_ARGS) -- $(DRY_ARG) $(REV_ARG); status=$$?; \
-	$(MAKE) --no-print-directory lock-diff; exit $$status
+	@set --; if [ -n "$$REV" ]; then \
+	  case "$$REV" in *[!0-9a-f]*) bad=1 ;; *) [ $${#REV} -eq 40 ] || bad=1 ;; esac; \
+	  if [ -n "$$bad" ]; then echo "REV must be a full 40-character lowercase commit ID" >&2; exit 2; fi; \
+	  set -- --revision "$$REV"; \
+	fi; \
+	$(SUITE) rollback $(HARNESS_ARGS) -- $(DRY_ARG) "$$@"; status=$$?; \
+	$(SUBMAKE) lock-diff; exit $$status
 
 lock-diff:
-	@echo; \
+	@cd "$(ROOT)" || exit 1; echo; \
 	if git diff --quiet -- $(LOCK); then echo "$(LOCK) unchanged."; \
 	else git --no-pager diff -- $(LOCK); \
 	  echo "Commit it with: git add $(LOCK) && git commit -m 'chore(agent-suite): bump the pin'"; fi
@@ -120,15 +149,16 @@ repair: ## Reconcile the selected harnesses' suite entries with their active sou
 
 # Kept for muscle memory: repair, then restow claude's personal content. The
 # restow is skipped when repair fails, and needs ~/.claude to be a real
-# directory, never a folded link into this repo.
+# directory, never a folded link into this repo. DRY_RUN previews both.
 relink: ## Repair the selected harnesses, then restow claude's personal content
-	@$(MAKE) --no-print-directory repair
-	@case " $(STOW_PKGS) " in *" claude "*) ;; *) exit 0 ;; esac; \
+	@$(SUBMAKE) repair
+	@cd "$(ROOT)" || exit 1; case " $(STOW_PKGS) " in *" claude "*) ;; *) exit 0 ;; esac; \
 	if [ -L "$(HOME)/.claude" ] || [ ! -d "$(HOME)/.claude" ]; then \
 	  echo "  SKIPPED   claude — ~/.claude is not a real directory; see 'Folded harness roots' in README.md"; \
 	  exit 1; \
 	fi; \
-	if out=$$(stow --restow $(STOW_FLAGS_claude) claude 2>&1); then echo "  restowed  claude"; \
+	if out=$$(stow $(STOW_N) --restow $(STOW_FLAGS_claude) claude 2>&1); then \
+	  echo "  $(if $(DRY_RUN),would restow,restowed ) claude"; \
 	else echo "  CONFLICT  claude — inspect with 'stow -n --restow claude'"; \
 	  echo "$$out" | sed 's/^/            /'; exit 1; fi
 
@@ -147,13 +177,16 @@ harness-roots:
 	done
 
 # Every selected package is stowed even after a conflict, so one run reports
-# everything wrong; any conflict still fails the target.
+# everything wrong; any conflict still fails the target. DRY_RUN previews with
+# stow -n; a missing ~/.claude is then the directory harness-roots would create.
 stow:
-	@failed=""; for p in $(STOW_PKGS); do \
+	@cd "$(ROOT)" || exit 1; failed=""; for p in $(STOW_PKGS); do \
+	  if [ "$$p" = claude ] && [ -n "$(STOW_N)" ] && [ ! -e "$(HOME)/.claude" ] && [ ! -L "$(HOME)/.claude" ]; then \
+	    echo "  would stow claude into a new ~/.claude"; continue; fi; \
 	  if [ "$$p" = claude ] && { [ -L "$(HOME)/.claude" ] || [ ! -d "$(HOME)/.claude" ]; }; then \
 	    echo "  SKIPPED   claude — ~/.claude is not a real directory"; failed="$$failed $$p"; continue; fi; \
 	  flags=""; if [ "$$p" = claude ]; then flags="$(STOW_FLAGS_claude)"; fi; \
-	  if out=$$(stow $$flags "$$p" 2>&1); then echo "  stowed    $$p"; \
+	  if out=$$(stow $(STOW_N) $$flags "$$p" 2>&1); then echo "  $(if $(STOW_N),would stow,stowed   ) $$p"; \
 	  else echo "  CONFLICT  $$p"; echo "$$out" | sed 's/^/            /'; failed="$$failed $$p"; fi; \
 	done; \
 	if [ -n "$$failed" ]; then \
@@ -165,7 +198,7 @@ stow:
 seed-secrets: ## Copy the zsh secrets example to ~/.zsh_secrets (mode 600) when none exists
 	@case " $(PACKAGES) " in *" zsh "*) ;; *) exit 0 ;; esac; \
 	if [ -e "$(SECRETS)" ]; then exit 0; fi; \
-	umask 077; cp $(SECRETS_SEED) "$(SECRETS)" && \
+	umask 077; cp "$(SECRETS_SEED)" "$(SECRETS)" && \
 	echo "  seeded    $(SECRETS) from $(SECRETS_SEED)"
 
 # T3 Code runs under its own service (`t3 service install`), not a unit from this
@@ -198,4 +231,4 @@ t3-service: ## Install the t3 launcher and T3 Code's background service, retirin
 	  echo "  warn  linger is off, so the T3 Code service stops at logout — run 'sudo loginctl enable-linger \"\$$USER\"'"; fi
 
 hooks: ## Point this repo at its tracked .githooks directory
-	@git config core.hooksPath .githooks && echo "  hooks     dotfiles -> .githooks"
+	@git -C "$(ROOT)" config core.hooksPath .githooks && echo "  hooks     dotfiles -> .githooks"

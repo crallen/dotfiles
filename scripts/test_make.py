@@ -165,6 +165,31 @@ class Selection(SandboxTestCase):
         self.assertEqual(self.selection("PACKAGES=codex zsh starship"),
                          ("codex zsh starship", "zsh starship", "--harness codex"))
 
+    def test_unknown_package_names_fail_before_any_shell_runs_them(self) -> None:
+        pwned = self.box.tmp / "pwned"
+        for text in (f"claude\n$(touch {pwned})\n", f"zsh;touch${{IFS}}{pwned}\n", "claud\n"):
+            with self.subTest(text=text):
+                (self.box.root / "packages.local").write_text(text)
+                result = self.box.make("install")
+                self.assertFailed(result)
+                self.assertIn("unknown package name", result.stderr)
+                self.assertFalse(pwned.exists())
+                self.assertFalse((self.box.home / ".zsh_secrets").exists())
+        (self.box.root / "packages.local").unlink()
+        result = self.box.make("stow", f"PACKAGES=zsh `touch {pwned}`")
+        self.assertIn("unknown package name", result.stderr)
+        self.assertFalse(pwned.exists())
+
+    def test_the_checkout_comes_from_the_makefile_not_the_working_directory(self) -> None:
+        (self.box.root / "packages.local").write_text("zsh\n")
+        elsewhere = self.box.tmp / "elsewhere"
+        elsewhere.mkdir()
+        result = subprocess.run(["make", "--no-print-directory", "-f", str(self.box.root / "Makefile"), "-s",
+                                 "--eval", "_sel: ; @echo '$(ROOT)|$(PACKAGES)'", "_sel"],
+                                cwd=elsewhere, env=self.box.env, capture_output=True, text=True)
+        self.assertExit(result, 0)
+        self.assertEqual(result.stdout.strip(), f"{self.box.root}|zsh")
+
     def test_seed_settings_is_gone(self) -> None:
         result = self.box.make("seed-settings")
         self.assertFailed(result)
@@ -334,6 +359,31 @@ class Install(SandboxTestCase):
         self.box.make("install", PACKAGES="antigravity")
         self.assertEqual(sorted(p.name for p in (self.box.root / "antigravity/.gemini").iterdir()), before)
 
+    def test_dry_run_install_previews_without_changing_anything(self) -> None:
+        self.box.place_launcher()
+        result = self.box.make("install", "DRY_RUN=1", PACKAGES="claude codex zsh t3code")
+
+        self.assertExit(result, 0)
+        self.assertEqual(self.box.launcher_calls(),
+                         [self.box.suite_args("install", "claude", "codex") + ["--dry-run"]])
+        self.assertIn("would stow zsh", result.stdout)
+        self.assertIn("would stow claude into a new ~/.claude", result.stdout)
+        for path in (".zshrc", ".zsh_secrets", ".claude", ".codex", "t3.log"):
+            self.assertFalse((self.box.home / path).exists(), path)
+        self.assertEqual(self.box.git("config", "core.hooksPath", check=False).stdout, "")
+
+    def test_install_from_another_directory_uses_the_makefiles_checkout(self) -> None:
+        self.box.place_launcher()
+        elsewhere = self.box.tmp / "elsewhere"
+        elsewhere.mkdir()
+        result = subprocess.run(["make", "--no-print-directory", "-f", str(self.box.root / "Makefile"), "install"],
+                                cwd=elsewhere, env={**self.box.env, "PACKAGES": "codex zsh"},
+                                capture_output=True, text=True)
+        self.assertExit(result, 0)
+        self.assertEqual(self.box.launcher_calls(), [self.box.suite_args("install", "codex")])
+        self.assertEqual((self.box.home / ".zshrc").resolve(), self.box.root / "zsh/.zshrc")
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
     def test_repeat_install_changes_nothing(self) -> None:
         self.box.place_launcher()
         self.assertExit(self.box.make("install", PACKAGES="claude zsh"), 0)
@@ -400,6 +450,19 @@ class Delegation(SandboxTestCase):
                            "--revision", OTHER_SHA]])
         self.assertIn("git add agent-suite.lock", result.stdout)
 
+    def test_rollback_never_runs_rev_or_python_as_shell_text(self) -> None:
+        pwned = self.box.tmp / "pwned"
+        for rev in (f'x"; touch {pwned}; "', f"{OTHER_SHA};touch {pwned}", OTHER_SHA.upper(), OTHER_SHA[:12]):
+            with self.subTest(rev=rev):
+                result = self.box.make("rollback", f"REV={rev}", PACKAGES="claude")
+                self.assertExit(result, 2)
+                self.assertIn("REV must be a full 40-character", result.stderr)
+        self.assertFalse(pwned.exists())
+        self.assertEqual(self.box.launcher_calls(), [])
+        result = self.box.make("check", f"PYTHON=true; touch {pwned}; true", PACKAGES="claude")
+        self.assertFailed(result)
+        self.assertFalse(pwned.exists())
+
     def test_update_with_no_harness_selected_does_nothing(self) -> None:
         result = self.box.make("update", PACKAGES="zsh")
         self.assertExit(result, 0)
@@ -415,6 +478,20 @@ class Delegation(SandboxTestCase):
         self.assertFailed(result)
         self.assertNotIn("restowed", result.stdout)
         self.assertFalse((self.box.home / ".claude/output-styles").exists())
+
+    def test_dry_run_relink_previews_the_repair_and_the_restow(self) -> None:
+        (self.box.home / ".claude").mkdir()
+        result = self.box.make("relink", "DRY_RUN=1", PACKAGES="claude")
+        self.assertExit(result, 0)
+        self.assertEqual(self.box.launcher_calls(), [self.box.suite_args("repair", "claude") + ["--dry-run"]])
+        self.assertIn("would restow claude", result.stdout)
+        self.assertEqual(list((self.box.home / ".claude").iterdir()), [])
+
+    def test_help_documents_dry_run_for_install_and_relink(self) -> None:
+        result = self.box.make("help")
+        self.assertExit(result, 0)
+        self.assertIn("preview install, update, rollback, repair or relink", result.stdout)
+        self.assertIn("Stow runs with -n", result.stdout)
 
     def test_relink_refuses_a_claude_root_that_is_not_a_real_directory(self) -> None:
         result = self.box.make("relink", PACKAGES="claude")

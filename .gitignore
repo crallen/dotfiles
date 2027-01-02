@@ -33,11 +33,12 @@ htmlcov/
 
 # Harness runtime state. On a machine where ~/.codex, ~/.gemini or ~/.gemini/config
 # was once a folded stow link into these packages, the harness wrote its auth token,
-# databases, logs and caches here. Nothing in either package is tracked.
-codex/.codex/
-antigravity/.gemini/
+# databases, logs and caches here. Nothing in either package is tracked. No trailing
+# slash, so a root that is itself a link is ignored too.
+codex/.codex
+antigravity/.gemini
 
 # The residual checkout of the retired agent-suite submodule. Pulling the
 # retirement leaves it, and any local work in it, in place; this keeps it from
 # being restaged.
-/agent-suite/
+/agent-suite

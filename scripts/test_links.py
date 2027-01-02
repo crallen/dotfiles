@@ -82,7 +82,7 @@ class DotfilesSandbox:
     def _isolated_env(self, tmp: Path) -> dict[str, str]:
         env = {
             k: v for k, v in os.environ.items()
-            if not k.startswith(("GIT_", "XDG_", "MAKE")) and k not in ("MFLAGS", "STOW_DIR")
+            if not k.startswith(("GIT_", "XDG_", "MAKE")) and k not in ("MFLAGS", "STOW_DIR", "PACKAGES", "STOW_PKGS")
         }
         env.update(
             HOME=str(self.home),

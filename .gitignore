@@ -10,8 +10,18 @@ claude/.claude/settings.json
 .zshrc.local
 .zshenv.local
 
-# Project-local agent state (agent memory, worktrees).
-.claude/
+# Project-local agent state (agent memory, worktrees), at the repository root only.
+/.claude/
+
+# Claude runtime state if ~/.claude is ever folded into the package: credentials,
+# projects/, history and caches. Track only personal content (output-styles) and
+# the legacy suite links, which stay until the submodule retires; settings.json
+# stays ignored above.
+claude/.claude/*
+!claude/.claude/output-styles/
+!claude/.claude/CLAUDE.md
+!claude/.claude/agents
+!claude/.claude/skills
 
 # Python
 __pycache__/

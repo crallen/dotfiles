@@ -541,6 +541,28 @@ class Delegation(SandboxTestCase):
         self.assertNotIn("agent-suite", result.stdout)
 
 
+class GitIgnore(unittest.TestCase):
+    """Claude runtime files in the package stay out of Git; personal content and the legacy links do not."""
+
+    def ignored(self, path: str) -> bool:
+        result = subprocess.run(["git", "-C", str(REPO), "check-ignore", "--no-index", "-q", path],
+                                capture_output=True, text=True)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result.returncode == 0
+
+    def test_runtime_files_in_the_claude_package_are_ignored(self) -> None:
+        for path in ("claude/.claude/.credentials.json", "claude/.claude/history.jsonl",
+                     "claude/.claude/projects/x", "claude/.claude/settings.json", ".claude/worktrees/x"):
+            with self.subTest(path=path):
+                self.assertTrue(self.ignored(path))
+
+    def test_personal_content_and_tracked_links_are_not_ignored(self) -> None:
+        for path in ("claude/.claude/output-styles/x.md", "claude/.claude/CLAUDE.md", "claude/.claude/skills",
+                     "claude/.claude/agents", "claude/.stow-local-ignore"):
+            with self.subTest(path=path):
+                self.assertFalse(self.ignored(path))
+
+
 class PreCommitHook(SandboxTestCase):
     """The hook validates the staged pin offline; drift from the installation only warns."""
 

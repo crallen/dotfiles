@@ -178,27 +178,130 @@ class LinksCheck(SandboxTestCase):
         self.assertFalse((self.box.root / "codex/.codex/skills/beta").is_symlink())
 
 
-class LinksKnownDefects(SandboxTestCase):
-    """Defects the spec reproduces; tasks 2 and 3 fix them and flip these tests."""
+class LinksGuards(SandboxTestCase):
+    """--relink validates sources and package directories before changing anything."""
 
-    def test_known_defect_absent_inventory_relink_removes_package_link_before_failing(self) -> None:
-        """An unchecked-out submodule makes every codex skill link look stray.
+    REFUSAL = "refusing to relink: the suite sources or package directories are not safe"
 
-        --relink deletes the package link, then reports the missing source and exits 1.
-        Task 2 must refuse to remove anything when the inventory is absent.
-        """
+    def package_links(self) -> dict[str, str]:
+        return {rel: os.readlink(self.box.root / rel) for rel, _ in PACKAGE_LINKS}
+
+    def test_absent_inventory_relink_preserves_every_link_and_fails(self) -> None:
+        """An unchecked-out submodule used to make every codex skill link look stray."""
         shutil.rmtree(self.box.root / "agent-suite")
         (self.box.root / "agent-suite").mkdir()  # what an uninitialized submodule leaves
-        alpha = self.box.root / "codex/.codex/skills/alpha"
-        self.assertTrue(alpha.is_symlink())
+        before = self.package_links()
 
         result = self.box.links("--relink")
 
         self.assertExit(result, 1)
         self.assertIn("is missing — is the submodule checked out?", result.stdout)
+        self.assertIn(self.REFUSAL, result.stdout)
+        self.assertNotIn("removed", result.stdout)
+        self.assertEqual(self.package_links(), before)
+
+    def test_one_missing_source_blocks_every_repair_and_removal(self) -> None:
+        shutil.rmtree(self.box.root / "agent-suite/platforms/antigravity/hooks")
+        shutil.rmtree(self.box.root / "agent-suite/platforms/codex/skills/beta")
+        (self.box.root / "claude/.claude/agents").unlink()
+
+        result = self.box.links("--relink")
+
+        self.assertExit(result, 1)
+        self.assertIn("antigravity/.gemini/config/hooks: source", result.stdout)
+        self.assertIn(self.REFUSAL, result.stdout)
+        self.assertFalse((self.box.root / "claude/.claude/agents").is_symlink())
+        self.assertTrue((self.box.root / "codex/.codex/skills/beta").is_symlink())
+
+    def test_validated_empty_inventory_removes_stale_suite_links(self) -> None:
+        for name in ("alpha", "beta"):
+            shutil.rmtree(self.box.root / f"agent-suite/platforms/codex/skills/{name}")
+
+        result = self.box.links("--relink")
+
+        self.assertExit(result, 0)
+        self.assertIn("0 codex skills", result.stdout)
         self.assertIn("removed codex/.codex/skills/alpha", result.stdout)
-        self.assertFalse(alpha.is_symlink(), "DEFECT: link removed before the failure")
-        self.assertFalse((self.box.root / "codex/.codex/skills/beta").is_symlink())
+        self.assertEqual(list((self.box.root / "codex/.codex/skills").iterdir()), [])
+
+    def test_redirected_package_directory_is_refused(self) -> None:
+        """codex/.codex/skills redirected outside the repo: nothing is written there."""
+        pkg = self.box.root / "codex/.codex/skills"
+        elsewhere = self.box.root.parent / "elsewhere"
+        pkg.rename(elsewhere)
+        pkg.symlink_to(elsewhere)
+        shutil.rmtree(self.box.root / "agent-suite/platforms/codex/skills/beta")
+        (elsewhere / "alpha").unlink()
+        before = sorted(p.name for p in elsewhere.iterdir())
+
+        check = self.box.links()
+        relink = self.box.links("--relink")
+
+        self.assertExit(check, 1)
+        self.assertIn("codex/.codex/skills is a symlink, not a real directory", check.stdout)
+        self.assertExit(relink, 1)
+        self.assertIn(self.REFUSAL, relink.stdout)
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), before)
+        self.assertTrue((elsewhere / "beta").is_symlink(), "stale link kept")
+
+    def test_redirected_ancestor_blocks_fixed_links_too(self) -> None:
+        claude = self.box.root / "claude/.claude"
+        elsewhere = self.box.root.parent / "elsewhere"
+        claude.rename(elsewhere)
+        claude.symlink_to(elsewhere)
+        (elsewhere / "CLAUDE.md").unlink()
+
+        result = self.box.links("--relink")
+
+        self.assertExit(result, 1)
+        self.assertIn("claude/.claude is a symlink", result.stdout)
+        self.assertFalse((elsewhere / "CLAUDE.md").is_symlink())
+
+    def test_expected_link_pointing_outside_suite_is_not_replaced(self) -> None:
+        personal = self.box.root.parent / "personal.md"
+        personal.write_text("mine\n")
+        link = self.box.root / "claude/.claude/CLAUDE.md"
+        link.unlink()
+        link.symlink_to(personal)
+
+        result = self.box.links("--relink")
+
+        self.assertExit(result, 1)
+        self.assertIn("claude/.claude/CLAUDE.md: refused: it points outside agent-suite",
+                      result.stdout)
+        self.assertEqual(os.readlink(link), str(personal))
+
+    def test_expected_link_with_stale_suite_target_is_replaced(self) -> None:
+        link = self.box.root / "claude/.claude/CLAUDE.md"
+        link.unlink()
+        link.symlink_to("../../agent-suite/platforms/claude/OLD.md")
+
+        result = self.box.links("--relink")
+
+        self.assertExit(result, 0)
+        self.assertIn("relinked claude/.claude/CLAUDE.md", result.stdout)
+        self.assertEqual(os.readlink(link), "../../agent-suite/platforms/claude/CLAUDE.md")
+
+    def test_unrelated_codex_link_is_left_alone(self) -> None:
+        mine = self.box.root.parent / "my-skill"
+        mine.mkdir()
+        (self.box.root / "codex/.codex/skills/mine").symlink_to(mine)
+        (self.box.root / "codex/.codex/skills/sneaky").symlink_to("../../../scripts")
+
+        check = self.box.links()
+        relink = self.box.links("--relink")
+
+        self.assertExit(check, 0)
+        self.assertExit(relink, 0)
+        self.assertIn("codex/.codex/skills/mine points outside agent-suite; left alone",
+                      relink.stdout)
+        self.assertNotIn("removed", relink.stdout)
+        self.assertEqual(os.readlink(self.box.root / "codex/.codex/skills/mine"), str(mine))
+        self.assertTrue((self.box.root / "codex/.codex/skills/sneaky").is_symlink())
+
+
+class LinksKnownDefects(SandboxTestCase):
+    """Defects the spec reproduces; task 3 fixes them and flips these tests."""
 
     def test_known_defect_live_check_samples_only_first_codex_skill(self) -> None:
         """~/.codex/skills/beta is absent, yet the check passes.

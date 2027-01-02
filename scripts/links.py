@@ -14,6 +14,7 @@ matching link here, and the suite's own validator cannot see this repo.
 
     scripts/links.py            report every expected link; exit 1 on any problem
     scripts/links.py --relink   create what is missing, fix what points wrong
+                                (only when every source and package directory checks out)
     scripts/links.py -q         only problems and the summary
 """
 
@@ -59,17 +60,71 @@ def fail(msg: str) -> None:
     problems.append(msg)
 
 
-def codex_expected() -> list[tuple[str, str]]:
-    """One link per skill the suite shares with codex."""
+def codex_expected() -> list[tuple[str, str]] | None:
+    """One link per skill the suite shares with codex.
+
+    None means the inventory is missing, so nothing can be judged stray; an empty
+    list means the suite's codex directory exists and shares no skills.
+    """
     src = ROOT / CODEX_SRC
-    if not src.is_dir():
+    if not src.is_dir() or not within(src, ROOT / SUITE):
         fail(f"{CODEX_SRC} is missing — is the submodule checked out?")
-        return []
+        return None
     return [
         (f"{CODEX_PKG}/{d.name}", f"../../../{CODEX_SRC}/{d.name}")
         for d in sorted(src.iterdir())
         if d.is_dir() or d.is_symlink()
     ]
+
+
+def within(path: Path, root: Path) -> bool:
+    """Whether path, fully resolved, is root or lies under it."""
+    target, base = path.resolve(), root.resolve()
+    return target == base or base in target.parents
+
+
+def suite_path(rel: str, target: str) -> str | None:
+    """Where a package link's literal target lands, if that is inside the suite.
+
+    This is the legacy mapping: a relative target that, read from the link's own
+    directory without following anything, names a path under agent-suite/. An
+    absolute target or one landing anywhere else is not ours to change.
+    """
+    if os.path.isabs(target):
+        return None
+    landed = os.path.normpath(os.path.join(os.path.dirname(rel), target))
+    return landed if landed.startswith(f"{SUITE}/") else None
+
+
+def source_problems(expected: list[tuple[str, str]]) -> list[str]:
+    """Reasons the suite cannot back the expected links; empty when it can."""
+    suite = ROOT / SUITE
+    if suite.is_symlink() or not suite.is_dir():
+        return [f"{SUITE} is not a directory in the repo — is the submodule checked out?"]
+    found = []
+    for rel, want in expected:
+        landed = suite_path(rel, want)
+        src = ROOT / landed if landed else None
+        if src is None or not src.exists() or not within(src, suite):
+            found.append(f"{rel}: source {want} is missing or leaves {SUITE}")
+    return found
+
+
+def directory_problem(rel_dir: str) -> str | None:
+    """Why a package directory is unsafe to write in, if it is.
+
+    It and each of its ancestors must be a real directory, or absent and so created
+    as one; otherwise a write could land outside the repo through a redirect.
+    """
+    parts = Path(rel_dir).parts
+    for i in range(1, len(parts) + 1):
+        ancestor = ROOT.joinpath(*parts[:i])
+        shown = ancestor.relative_to(ROOT)
+        if ancestor.is_symlink():
+            return f"{shown} is a symlink, not a real directory"
+        if ancestor.exists() and not ancestor.is_dir():
+            return f"{shown} is not a directory"
+    return None
 
 
 def inspect(rel: str, want: str) -> str:
@@ -89,6 +144,8 @@ def repair(rel: str, want: str, state: str) -> str:
     p = ROOT / rel
     if state == "not a symlink":
         return "refused: a real file or directory is in the way"
+    if p.is_symlink() and suite_path(rel, os.readlink(p)) is None:
+        return f"refused: it points outside {SUITE} at {os.readlink(p)}"
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.is_symlink():
         p.unlink()
@@ -96,13 +153,22 @@ def repair(rel: str, want: str, state: str) -> str:
     return "relinked" if state != "missing" else "created"
 
 
-def stray_codex_links(expected: set[str]) -> list[Path]:
-    """Links under the codex package with no counterpart upstream."""
+def stray_codex_links(expected: set[str]) -> tuple[list[Path], list[Path]]:
+    """Links under the codex package with no counterpart upstream.
+
+    Returns (stray, foreign): stray links follow the legacy mapping into the suite
+    and may be removed; foreign ones point elsewhere and are left alone.
+    """
     pkg = ROOT / CODEX_PKG
     if not pkg.is_dir():
-        return []
-    return [d for d in sorted(pkg.iterdir())
-            if d.is_symlink() and f"{CODEX_PKG}/{d.name}" not in expected]
+        return [], []
+    stray, foreign = [], []
+    for d in sorted(pkg.iterdir()):
+        rel = f"{CODEX_PKG}/{d.name}"
+        if not d.is_symlink() or rel in expected:
+            continue
+        (stray if suite_path(rel, os.readlink(d)) else foreign).append(d)
+    return stray, foreign
 
 
 def check_live(quiet: bool, codex_probe: str | None) -> None:
@@ -188,18 +254,34 @@ def main() -> int:
     relink = "--relink" in sys.argv
     quiet = "-q" in sys.argv or "--quiet" in sys.argv
 
-    expected = FIXED + codex_expected()
+    codex = codex_expected()
+    expected = FIXED + (codex or [])
     print(f"{'relinking' if relink else 'checking'} {len(expected)} suite links "
           f"({len(FIXED)} whole-directory, {len(expected) - len(FIXED)} codex skills)\n")
 
+    # Everything the repair could write under or read from is validated before the
+    # first change; any doubt and --relink changes nothing at all.
+    unsafe = {d: directory_problem(d)
+              for d in {str(Path(rel).parent) for rel, _ in expected} | {CODEX_PKG}}
+    blocked = source_problems(expected)
+    blocked += sorted({f"{why}; refusing to write under it" for why in unsafe.values() if why})
+    for why in blocked:
+        fail(why)
+    mutate = relink and not blocked and codex is not None
+    if relink and not mutate:
+        fail("refusing to relink: the suite sources or package directories are not "
+             "safe to act on, so nothing was changed")
+
     acted = 0
     for rel, want in expected:
+        if unsafe[str(Path(rel).parent)]:
+            continue
         state = inspect(rel, want)
         if state == "ok":
             if not quiet:
                 print(f"  ok    {rel}")
             continue
-        if relink:
+        if mutate:
             outcome = repair(rel, want, state)
             if outcome.startswith("refused"):
                 fail(f"{rel}: {outcome}")
@@ -209,14 +291,19 @@ def main() -> int:
         else:
             fail(f"{rel}: {state}")
 
-    for stray in stray_codex_links({rel for rel, _ in expected}):
-        rel = stray.relative_to(ROOT)
-        if relink:
-            stray.unlink()
+    stray, foreign = ([], []) if codex is None or unsafe[CODEX_PKG] \
+        else stray_codex_links({rel for rel, _ in expected})
+    for link in stray:
+        rel = link.relative_to(ROOT)
+        if mutate:
+            link.unlink()
             print(f"  removed {rel} (no longer shared upstream)")
             acted += 1
         else:
             fail(f"{rel}: linked here but not shared by the suite")
+    for link in foreign:
+        if not quiet:
+            print(f"  --    {link.relative_to(ROOT)} points outside {SUITE}; left alone")
 
     print()
     codex_names = [Path(rel).name for rel, _ in expected if rel.startswith(CODEX_PKG)]

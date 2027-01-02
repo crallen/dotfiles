@@ -127,7 +127,9 @@ make relink   # repair the links and restow antigravity, claude, codex
 shared to codex upstream can pass every check there while never reaching Codex,
 because the `codex` package has no matching link. `scripts/links.py` owns that
 manifest — the fixed whole-directory and index links plus one per codex skill — and `--relink`
-repairs anything missing, wrong, or stale.
+repairs anything missing, wrong, or stale. It changes nothing unless every suite source
+exists and every package directory is a real directory in this repo, and it replaces or
+removes only links that point into `agent-suite/`; a link aimed anywhere else is left alone.
 
 `make check` also verifies `claude/.claude/settings.json` exists and carries every
 deny rule and hook from the suite's example, and warns when `core.hooksPath` is unset.

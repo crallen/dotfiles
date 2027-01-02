@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Characterization tests for the legacy suite wiring: scripts/links.py and the Makefile.
+
+Every test builds a disposable dotfiles root (a fresh Git repository holding copies of
+links.py, the Makefile, and .stowrc), a synthetic agent-suite tree in place of the
+submodule, and a disposable HOME. Nothing touches this checkout or the real home.
+
+Tests named `test_known_defect_*` pin behavior that is wrong today, as described in the
+spec's "Context and ownership" section. They pass against the current code so a fix
+shows up as a failure here; the task that fixes the defect flips the assertion.
+
+    python3 scripts/test_links.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+SUITE_FILES = {
+    "platforms/claude/CLAUDE.md": "# claude index\n",
+    "platforms/claude/agents/reviewer.md": "# agent\n",
+    "platforms/claude/settings.json.example": json.dumps(
+        {"permissions": {"deny": ["Read(./.env)"]}}
+    ),
+    "platforms/codex/AGENTS.md": "# codex index\n",
+    "platforms/codex/skills/alpha/SKILL.md": "# alpha\n",
+    "platforms/codex/skills/beta/SKILL.md": "# beta\n",
+    "platforms/antigravity/AGENTS.md": "# antigravity index\n",
+    "platforms/antigravity/skills/alpha/SKILL.md": "# alpha\n",
+    "platforms/antigravity/hooks.json": "{}\n",
+    "platforms/antigravity/hooks/noop.sh": "#!/bin/sh\n",
+    "skills/alpha/SKILL.md": "# alpha\n",
+}
+
+# The package links the real repo tracks, as (package path, target).
+PACKAGE_LINKS = [
+    ("claude/.claude/agents", "../../agent-suite/platforms/claude/agents"),
+    ("claude/.claude/skills", "../../agent-suite/skills"),
+    ("claude/.claude/CLAUDE.md", "../../agent-suite/platforms/claude/CLAUDE.md"),
+    ("codex/.codex/AGENTS.md", "../../agent-suite/platforms/codex/AGENTS.md"),
+    ("codex/.codex/skills/alpha", "../../../agent-suite/platforms/codex/skills/alpha"),
+    ("codex/.codex/skills/beta", "../../../agent-suite/platforms/codex/skills/beta"),
+    ("antigravity/.gemini/config/AGENTS.md", "../../../agent-suite/platforms/antigravity/AGENTS.md"),
+    ("antigravity/.gemini/config/skills", "../../../agent-suite/platforms/antigravity/skills"),
+    ("antigravity/.gemini/config/hooks.json", "../../../agent-suite/platforms/antigravity/hooks.json"),
+    ("antigravity/.gemini/config/hooks", "../../../agent-suite/platforms/antigravity/hooks"),
+]
+
+HAS_STOW = shutil.which("stow") is not None
+HAS_MAKE = shutil.which("make") is not None
+
+
+class DotfilesSandbox:
+    """A disposable dotfiles root plus home, wired the way a healthy machine is."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.root = tmp / "dotfiles"
+        self.home = tmp / "home"
+        self.root.mkdir()
+        self.home.mkdir()
+        self.env = self._isolated_env(tmp)
+        self._git("init", "-q")
+        (self.root / "scripts").mkdir()
+        shutil.copy2(REPO / "scripts/links.py", self.root / "scripts/links.py")
+        shutil.copy2(REPO / "Makefile", self.root / "Makefile")
+        shutil.copy2(REPO / ".stowrc", self.root / ".stowrc")
+        self.write_suite()
+        for rel, target in PACKAGE_LINKS:
+            link = self.root / rel
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+        seed = self.root / "agent-suite/platforms/claude/settings.json.example"
+        shutil.copy(seed, self.root / "claude/.claude/settings.json")
+
+    def _isolated_env(self, tmp: Path) -> dict[str, str]:
+        env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith(("GIT_", "XDG_", "MAKE")) and k not in ("MFLAGS", "STOW_DIR")
+        }
+        env.update(
+            HOME=str(self.home),
+            XDG_CONFIG_HOME=str(self.home / ".config"),
+            XDG_DATA_HOME=str(self.home / ".local/share"),
+            XDG_STATE_HOME=str(self.home / ".local/state"),
+            XDG_CACHE_HOME=str(self.home / ".cache"),
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+        )
+        return env
+
+    def _git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.root, env=self.env, check=True)
+
+    def write_suite(self) -> None:
+        for rel, body in SUITE_FILES.items():
+            path = self.root / "agent-suite" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+
+    def link_home(self, rel: str, package_rel: str) -> None:
+        """Stand in for stow: link ~/<rel> to <root>/<package_rel>."""
+        path = self.home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(self.root / package_rel)
+
+    def stow_by_hand(self, codex_skills: tuple[str, ...] = ("alpha", "beta")) -> None:
+        """The live entries a healthy machine has, without needing stow installed."""
+        self.link_home(".claude/skills", "claude/.claude/skills")
+        self.link_home(".claude/agents", "claude/.claude/agents")
+        self.link_home(".claude/CLAUDE.md", "claude/.claude/CLAUDE.md")
+        self.link_home(".claude/settings.json", "claude/.claude/settings.json")
+        self.link_home(".gemini/config/skills", "antigravity/.gemini/config/skills")
+        self.link_home(".codex/AGENTS.md", "codex/.codex/AGENTS.md")
+        (self.home / ".codex/skills").mkdir(parents=True, exist_ok=True)
+        for name in codex_skills:
+            self.link_home(f".codex/skills/{name}", f"codex/.codex/skills/{name}")
+
+    def run(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            list(argv), cwd=self.root, env=self.env, capture_output=True, text=True,
+        )
+
+    def links(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return self.run("scripts/links.py", *args)
+
+    def make(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return self.run("make", "--no-print-directory", *args)
+
+
+class SandboxTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="test-links-")
+        self.addCleanup(tmp.cleanup)
+        self.box = DotfilesSandbox(Path(tmp.name))
+
+    def assertExit(self, result: subprocess.CompletedProcess[str], code: int) -> None:
+        self.assertEqual(
+            result.returncode, code,
+            f"exit {result.returncode}, expected {code}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+        )
+
+
+class LinksCheck(SandboxTestCase):
+    """scripts/links.py against a complete suite."""
+
+    def test_healthy_package_and_home_pass(self) -> None:
+        self.box.stow_by_hand()
+        result = self.box.links()
+        self.assertExit(result, 0)
+        self.assertIn("all 10 links good", result.stdout)
+
+    def test_missing_codex_package_link_fails_and_relink_creates_it(self) -> None:
+        (self.box.root / "codex/.codex/skills/beta").unlink()
+        self.assertExit(self.box.links(), 1)
+        relink = self.box.links("--relink")
+        self.assertExit(relink, 0)
+        self.assertIn("created codex/.codex/skills/beta", relink.stdout)
+        self.assertEqual(
+            os.readlink(self.box.root / "codex/.codex/skills/beta"),
+            "../../../agent-suite/platforms/codex/skills/beta",
+        )
+
+    def test_stray_codex_package_link_fails_check_and_relink_removes_it(self) -> None:
+        shutil.rmtree(self.box.root / "agent-suite/platforms/codex/skills/beta")
+        check = self.box.links()
+        self.assertExit(check, 1)
+        self.assertIn("codex/.codex/skills/beta: linked here but not shared", check.stdout)
+        self.assertExit(self.box.links("--relink"), 0)
+        self.assertFalse((self.box.root / "codex/.codex/skills/beta").is_symlink())
+
+
+class LinksKnownDefects(SandboxTestCase):
+    """Defects the spec reproduces; tasks 2 and 3 fix them and flip these tests."""
+
+    def test_known_defect_absent_inventory_relink_removes_package_link_before_failing(self) -> None:
+        """An unchecked-out submodule makes every codex skill link look stray.
+
+        --relink deletes the package link, then reports the missing source and exits 1.
+        Task 2 must refuse to remove anything when the inventory is absent.
+        """
+        shutil.rmtree(self.box.root / "agent-suite")
+        (self.box.root / "agent-suite").mkdir()  # what an uninitialized submodule leaves
+        alpha = self.box.root / "codex/.codex/skills/alpha"
+        self.assertTrue(alpha.is_symlink())
+
+        result = self.box.links("--relink")
+
+        self.assertExit(result, 1)
+        self.assertIn("is missing — is the submodule checked out?", result.stdout)
+        self.assertIn("removed codex/.codex/skills/alpha", result.stdout)
+        self.assertFalse(alpha.is_symlink(), "DEFECT: link removed before the failure")
+        self.assertFalse((self.box.root / "codex/.codex/skills/beta").is_symlink())
+
+    def test_known_defect_live_check_samples_only_first_codex_skill(self) -> None:
+        """~/.codex/skills/beta is absent, yet the check passes.
+
+        check_live() probes only the alphabetically first codex skill. Task 3 must
+        verify every selected harness entry.
+        """
+        self.box.stow_by_hand(codex_skills=("alpha",))
+        self.assertFalse((self.box.home / ".codex/skills/beta").exists())
+
+        result = self.box.links()
+
+        self.assertExit(result, 0)
+        self.assertIn("~/.codex/skills/alpha", result.stdout)
+        self.assertNotIn("~/.codex/skills/beta", result.stdout)
+
+    def test_known_defect_live_check_ignores_dangling_later_codex_skill(self) -> None:
+        self.box.stow_by_hand(codex_skills=("alpha",))
+        (self.box.home / ".codex/skills/beta").symlink_to(self.box.root / "nowhere")
+
+        self.assertExit(self.box.links(), 0)
+
+
+@unittest.skipUnless(HAS_MAKE, "make is not installed")
+class MakePackageSelection(SandboxTestCase):
+    """Which packages make acts on: packages.local, then PACKAGES, else ALL."""
+
+    ALL = "antigravity claude codex ghostty neovim starship t3code tmux zsh"
+
+    def selection(self, *args: str) -> tuple[str, str]:
+        result = self.box.make(
+            "-s", "--eval", "_sel: ; @echo '$(PACKAGES)|$(STOW_PKGS)'", *args, "_sel",
+        )
+        self.assertExit(result, 0)
+        packages, stow_pkgs = result.stdout.strip().split("|")
+        return " ".join(packages.split()), " ".join(stow_pkgs.split())
+
+    def test_no_packages_local_selects_every_package(self) -> None:
+        packages, stow_pkgs = self.selection()
+        self.assertEqual(packages, self.ALL)
+        self.assertEqual(stow_pkgs, self.ALL.replace(" t3code", ""))
+
+    def test_packages_local_one_per_line_selects_that_subset(self) -> None:
+        (self.box.root / "packages.local").write_text("claude\nzsh\nt3code\n")
+        packages, stow_pkgs = self.selection()
+        self.assertEqual(packages, "claude zsh t3code")
+        self.assertEqual(stow_pkgs, "claude zsh")
+
+    def test_packages_override_beats_packages_local(self) -> None:
+        (self.box.root / "packages.local").write_text("claude\n")
+        packages, _ = self.selection("PACKAGES=codex tmux")
+        self.assertEqual(packages, "codex tmux")
+
+    def test_packages_from_environment_beats_packages_local(self) -> None:
+        (self.box.root / "packages.local").write_text("claude\n")
+        self.box.env["PACKAGES"] = "antigravity"
+        packages, _ = self.selection()
+        self.assertEqual(packages, "antigravity")
+
+
+@unittest.skipUnless(HAS_MAKE, "make is not installed")
+@unittest.skipUnless(HAS_STOW, "GNU Stow is not installed; make relink needs it")
+class MakeRelink(SandboxTestCase):
+    """make relink with real stow into the disposable home."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.box.home / ".gemini/config").mkdir(parents=True)
+        (self.box.home / ".codex/skills").mkdir(parents=True)
+
+    def test_relink_restows_only_selected_suite_packages(self) -> None:
+        (self.box.root / "packages.local").write_text("claude\nzsh\n")
+        result = self.box.make("relink")
+        self.assertExit(result, 0)
+        self.assertIn("restowed  claude", result.stdout)
+        self.assertNotIn("restowed  codex", result.stdout)
+        self.assertNotIn("restowed  antigravity", result.stdout)
+        self.assertTrue((self.box.home / ".claude/skills/alpha/SKILL.md").is_file())
+        self.assertFalse((self.box.home / ".codex/skills/alpha").exists())
+
+    def test_relink_stows_every_codex_skill_into_home(self) -> None:
+        (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
+        self.assertExit(self.box.make("relink"), 0)
+        for name in ("alpha", "beta"):
+            self.assertTrue((self.box.home / f".codex/skills/{name}/SKILL.md").is_file())
+        self.assertExit(self.box.links(), 0)
+
+    def test_known_defect_relink_reports_conflict_but_exits_zero(self) -> None:
+        """A real file blocks ~/.codex/skills/beta; relink says CONFLICT yet succeeds.
+
+        The later check passes too, because it probes only alpha and stow linked
+        nothing from the conflicted codex package. Task 4 must propagate the failure.
+        """
+        (self.box.root / "packages.local").write_text("antigravity\nclaude\ncodex\n")
+        (self.box.home / ".codex/skills/beta").write_text("personal file\n")
+
+        relink = self.box.make("relink")
+
+        self.assertExit(relink, 0)
+        self.assertIn("CONFLICT  codex", relink.stdout)
+        self.assertIn("restowed  claude", relink.stdout)
+        self.assertFalse((self.box.home / ".codex/skills/alpha").exists())
+        check = self.box.links()
+        self.assertExit(check, 0)
+        self.assertIn("codex        not stowed", check.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

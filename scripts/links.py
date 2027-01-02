@@ -12,13 +12,21 @@ index document is a symlink into `agent-suite/`. Two shapes exist:
 The per-skill shape is the one that drifts: a skill shared to codex upstream needs a
 matching link here, and the suite's own validator cannot see this repo.
 
-    scripts/links.py            report every expected link; exit 1 on any problem
-    scripts/links.py --relink   create what is missing, fix what points wrong
+    scripts/links.py            check the package links, the live entries under ~,
+                                and settings; exit 1 on any problem
+    scripts/links.py --relink   reconcile the package links only: create what is missing,
+                                fix what points wrong (only when every source and package
+                                directory checks out); restow afterwards
+    scripts/links.py --live     check only the live entries under ~, after restowing
     scripts/links.py -q         only problems and the summary
+
+--packages "<names>" selects the harnesses whose live entries are checked; other
+names in it are ignored. Without it, packages.local decides, then all three.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -46,6 +54,15 @@ FIXED: list[tuple[str, str]] = [
     ("antigravity/.gemini/config/hooks",     f"../../../{SUITE}/platforms/antigravity/hooks"),
 ]
 
+# The harness packages holding suite links, and the real directories under ~ that
+# each harness owns. A root that is itself a symlink is a folded stow layout.
+HARNESSES = ("antigravity", "claude", "codex")
+HARNESS_ROOTS = {
+    "antigravity": (".gemini", ".gemini/config"),
+    "claude": (".claude",),
+    "codex": (".codex", ".codex/skills"),
+}
+
 SETTINGS = "claude/.claude/settings.json"
 SETTINGS_SEED = f"{SUITE}/platforms/claude/settings.json.example"
 
@@ -59,17 +76,71 @@ def fail(msg: str) -> None:
     problems.append(msg)
 
 
-def codex_expected() -> list[tuple[str, str]]:
-    """One link per skill the suite shares with codex."""
+def codex_expected() -> list[tuple[str, str]] | None:
+    """One link per skill the suite shares with codex.
+
+    None means the inventory is missing, so nothing can be judged stray; an empty
+    list means the suite's codex directory exists and shares no skills.
+    """
     src = ROOT / CODEX_SRC
-    if not src.is_dir():
+    if not src.is_dir() or not within(src, ROOT / SUITE):
         fail(f"{CODEX_SRC} is missing — is the submodule checked out?")
-        return []
+        return None
     return [
         (f"{CODEX_PKG}/{d.name}", f"../../../{CODEX_SRC}/{d.name}")
         for d in sorted(src.iterdir())
         if d.is_dir() or d.is_symlink()
     ]
+
+
+def within(path: Path, root: Path) -> bool:
+    """Whether path, fully resolved, is root or lies under it."""
+    target, base = path.resolve(), root.resolve()
+    return target == base or base in target.parents
+
+
+def suite_path(rel: str, target: str) -> str | None:
+    """Where a package link's literal target lands, if that is inside the suite.
+
+    This is the legacy mapping: a relative target that, read from the link's own
+    directory without following anything, names a path under agent-suite/. An
+    absolute target or one landing anywhere else is not ours to change.
+    """
+    if os.path.isabs(target):
+        return None
+    landed = os.path.normpath(os.path.join(os.path.dirname(rel), target))
+    return landed if landed.startswith(f"{SUITE}/") else None
+
+
+def source_problems(expected: list[tuple[str, str]]) -> list[str]:
+    """Reasons the suite cannot back the expected links; empty when it can."""
+    suite = ROOT / SUITE
+    if suite.is_symlink() or not suite.is_dir():
+        return [f"{SUITE} is not a directory in the repo — is the submodule checked out?"]
+    found = []
+    for rel, want in expected:
+        landed = suite_path(rel, want)
+        src = ROOT / landed if landed else None
+        if src is None or not src.exists() or not within(src, suite):
+            found.append(f"{rel}: source {want} is missing or leaves {SUITE}")
+    return found
+
+
+def directory_problem(rel_dir: str) -> str | None:
+    """Why a package directory is unsafe to write in, if it is.
+
+    It and each of its ancestors must be a real directory, or absent and so created
+    as one; otherwise a write could land outside the repo through a redirect.
+    """
+    parts = Path(rel_dir).parts
+    for i in range(1, len(parts) + 1):
+        ancestor = ROOT.joinpath(*parts[:i])
+        shown = ancestor.relative_to(ROOT)
+        if ancestor.is_symlink():
+            return f"{shown} is a symlink, not a real directory"
+        if ancestor.exists() and not ancestor.is_dir():
+            return f"{shown} is not a directory"
+    return None
 
 
 def inspect(rel: str, want: str) -> str:
@@ -89,6 +160,8 @@ def repair(rel: str, want: str, state: str) -> str:
     p = ROOT / rel
     if state == "not a symlink":
         return "refused: a real file or directory is in the way"
+    if p.is_symlink() and suite_path(rel, os.readlink(p)) is None:
+        return f"refused: it points outside {SUITE} at {os.readlink(p)}"
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.is_symlink():
         p.unlink()
@@ -96,44 +169,72 @@ def repair(rel: str, want: str, state: str) -> str:
     return "relinked" if state != "missing" else "created"
 
 
-def stray_codex_links(expected: set[str]) -> list[Path]:
-    """Links under the codex package with no counterpart upstream."""
+def stray_codex_links(expected: set[str]) -> tuple[list[Path], list[Path]]:
+    """Links under the codex package with no counterpart upstream.
+
+    Returns (stray, foreign): stray links follow the legacy mapping into the suite
+    and may be removed; foreign ones point elsewhere and are left alone.
+    """
     pkg = ROOT / CODEX_PKG
     if not pkg.is_dir():
-        return []
-    return [d for d in sorted(pkg.iterdir())
-            if d.is_symlink() and f"{CODEX_PKG}/{d.name}" not in expected]
+        return [], []
+    stray, foreign = [], []
+    for d in sorted(pkg.iterdir()):
+        rel = f"{CODEX_PKG}/{d.name}"
+        if not d.is_symlink() or rel in expected:
+            continue
+        (stray if suite_path(rel, os.readlink(d)) else foreign).append(d)
+    return stray, foreign
 
 
-def check_live(quiet: bool, codex_probe: str | None) -> None:
-    """Confirm the stowed links under ~ resolve all the way to real files.
+def selected_harnesses(packages: str | None) -> list[str]:
+    """The harnesses to verify: --packages, else packages.local, else all three."""
+    if packages is None:
+        local = ROOT / "packages.local"
+        packages = local.read_text() if local.is_file() else " ".join(HARNESSES)
+    chosen = set(packages.split())
+    return [h for h in HARNESSES if h in chosen]
 
-    A package the user has not stowed is reported, not failed — which packages are
-    applied on a given machine is their choice.
 
-    The codex probe is a single skill rather than the skills directory: that
-    directory belongs to Codex and holds its bundled .system set, so stow links
-    each skill inside it instead of the directory itself.
+def check_live(expected: list[tuple[str, str]], harnesses: list[str], quiet: bool) -> int:
+    """Confirm every selected harness entry under ~ resolves to exactly its suite source.
+
+    Each package link <pkg>/<path> has a live counterpart at ~/<path>. Resolving it
+    follows stow's link, the package link and any folded harness root alike, so a
+    legacy layout where ~/.codex itself links into the package is still verified
+    entry by entry. Returns the number of entries checked.
     """
     home = Path.home()
-    probes = [
-        ("antigravity", home / ".gemini/config/skills"),
-        ("claude",      home / ".claude/skills"),
-    ]
-    if codex_probe:
-        probes.append(("codex", home / ".codex/skills" / codex_probe))
-    for pkg, path in probes:
-        if not path.exists() and not path.is_symlink():
-            if not quiet:
-                print(f"  --    {pkg:<12} not stowed")
+    for harness in harnesses:
+        for rel in HARNESS_ROOTS[harness]:
+            root = home / rel
+            if root.is_symlink() and not quiet:
+                print(f"  note  ~/{rel} is a folded stow link -> {os.readlink(root)}; "
+                      f"entries are verified through it")
+    checked = 0
+    for rel, want in expected:
+        pkg, _, dest = rel.partition("/")
+        if pkg not in harnesses:
             continue
-        target = path.resolve()
+        checked += 1
+        live, shown = home / dest, f"~/{dest}"
+        source = (ROOT / os.path.normpath(os.path.join(os.path.dirname(rel), want))).resolve()
+        if not live.exists() and not live.is_symlink():
+            fail(f"{shown}: missing")
+            continue
+        target = live.resolve()
         if not target.exists():
-            fail(f"~/{path.relative_to(home)} is stowed but dangles")
-        elif ROOT not in target.parents and target != ROOT:
-            fail(f"~/{path.relative_to(home)} resolves outside the repo -> {target}")
+            fail(f"{shown}: dangles")
+        elif target != source:
+            fail(f"{shown}: resolves to {display(target)}, expected {display(source)}")
         elif not quiet:
-            print(f"  ok    {pkg:<12} ~/{path.relative_to(home)} -> {target.relative_to(ROOT)}")
+            print(f"  ok    {shown}")
+    return checked
+
+
+def display(path: Path) -> str:
+    """A path relative to the repo when it lies inside, else absolute."""
+    return str(path.relative_to(ROOT.resolve())) if within(path, ROOT) else str(path)
 
 
 def hook_commands(settings: dict) -> set[tuple[str, str, str]]:
@@ -146,7 +247,7 @@ def hook_commands(settings: dict) -> set[tuple[str, str, str]]:
     }
 
 
-def check_settings(quiet: bool) -> None:
+def check_settings(harnesses: list[str], quiet: bool) -> None:
     """The gitignored settings file exists and carries every deny rule and hook the example has.
 
     Stow says nothing when the file is missing, and the deny list guarding .env
@@ -155,9 +256,9 @@ def check_settings(quiet: bool) -> None:
     a machine that already has one. Other keys are machine-local by design and
     are not compared.
     """
-    if not (Path.home() / ".claude/skills").exists():
+    if "claude" not in harnesses:
         if not quiet:
-            print("  --    settings     claude not stowed")
+            print("  --    settings     claude not selected")
         return
     live, seed = ROOT / SETTINGS, ROOT / SETTINGS_SEED
     if not live.is_file():
@@ -184,22 +285,32 @@ def check_settings(quiet: bool) -> None:
               f"and {len(seed_hooks)} example hook{'' if len(seed_hooks) == 1 else 's'}")
 
 
-def main() -> int:
-    relink = "--relink" in sys.argv
-    quiet = "-q" in sys.argv or "--quiet" in sys.argv
-
-    expected = FIXED + codex_expected()
-    print(f"{'relinking' if relink else 'checking'} {len(expected)} suite links "
-          f"({len(FIXED)} whole-directory, {len(expected) - len(FIXED)} codex skills)\n")
+def reconcile(expected: list[tuple[str, str]], codex: list | None,
+              relink: bool, quiet: bool) -> int:
+    """Check the package links, repairing them when relink is set; returns the changes made."""
+    # Everything the repair could write under or read from is validated before the
+    # first change; any doubt and --relink changes nothing at all.
+    unsafe = {d: directory_problem(d)
+              for d in {str(Path(rel).parent) for rel, _ in expected} | {CODEX_PKG}}
+    blocked = source_problems(expected)
+    blocked += sorted({f"{why}; refusing to write under it" for why in unsafe.values() if why})
+    for why in blocked:
+        fail(why)
+    mutate = relink and not blocked and codex is not None
+    if relink and not mutate:
+        fail("refusing to relink: the suite sources or package directories are not "
+             "safe to act on, so nothing was changed")
 
     acted = 0
     for rel, want in expected:
+        if unsafe[str(Path(rel).parent)]:
+            continue
         state = inspect(rel, want)
         if state == "ok":
             if not quiet:
                 print(f"  ok    {rel}")
             continue
-        if relink:
+        if mutate:
             outcome = repair(rel, want, state)
             if outcome.startswith("refused"):
                 fail(f"{rel}: {outcome}")
@@ -209,28 +320,66 @@ def main() -> int:
         else:
             fail(f"{rel}: {state}")
 
-    for stray in stray_codex_links({rel for rel, _ in expected}):
-        rel = stray.relative_to(ROOT)
-        if relink:
-            stray.unlink()
+    stray, foreign = ([], []) if codex is None or unsafe[CODEX_PKG] \
+        else stray_codex_links({rel for rel, _ in expected})
+    for link in stray:
+        rel = link.relative_to(ROOT)
+        if mutate:
+            link.unlink()
             print(f"  removed {rel} (no longer shared upstream)")
             acted += 1
         else:
             fail(f"{rel}: linked here but not shared by the suite")
+    for link in foreign:
+        if not quiet:
+            print(f"  --    {link.relative_to(ROOT)} points outside {SUITE}; left alone")
+    return acted
 
-    print()
-    codex_names = [Path(rel).name for rel, _ in expected if rel.startswith(CODEX_PKG)]
-    check_live(quiet, codex_names[0] if codex_names else None)
-    check_settings(quiet)
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Check and repair the agent-suite links in the Stow packages.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--relink", action="store_true",
+                      help="reconcile the package links only")
+    mode.add_argument("--live", action="store_true",
+                      help="verify only the live entries under ~")
+    parser.add_argument("--packages", metavar="NAMES",
+                        help="space-separated package selection for the live check")
+    parser.add_argument("-q", "--quiet", action="store_true")
+    args = parser.parse_args()
+    quiet = args.quiet
+
+    codex = codex_expected()
+    expected = FIXED + (codex or [])
+    harnesses = selected_harnesses(args.packages)
+
+    acted = 0
+    if not args.live:
+        print(f"{'relinking' if args.relink else 'checking'} {len(expected)} suite links "
+              f"({len(FIXED)} whole-directory, {len(expected) - len(FIXED)} codex skills)\n")
+        acted = reconcile(expected, codex, args.relink, quiet)
+    checked = 0
+    if not args.relink:
+        if not args.live:
+            print()
+        print(f"verifying live entries for {' '.join(harnesses) or 'no selected harness'}\n")
+        checked = check_live(expected, harnesses, quiet)
+    if not args.relink and not args.live:
+        check_settings(harnesses, quiet)
 
     if problems:
         print("\nproblems:")
         for p in problems:
             print(f"  - {p}")
-        hint = "" if relink else "\nRun scripts/links.py --relink to repair what it can."
+        hint = "" if args.relink else "\nRun `make relink` to repair what it can."
         print(f"\n{len(problems)} problem(s).{hint}")
         return 1
-    print(f"\nall {len(expected)} links good{f'; {acted} changed' if acted else ''}.")
+    if args.live:
+        print(f"\nall {checked} live entries good.")
+        return 0
+    print(f"\nall {len(expected)} links good{f'; {acted} changed' if acted else ''}"
+          f"{f', {checked} live entries good' if checked else ''}.")
     if acted:
         print("Run `make relink` or `stow --restow codex` so the new links reach ~.")
     return 0

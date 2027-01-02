@@ -50,8 +50,8 @@ install: ## Check out the submodule, seed settings and secrets, wire hooks, stow
 	@# Keep ~/.gemini/config a real directory so stow never folds ~/.gemini into the repo.
 	@case " $(STOW_PKGS) " in *" antigravity "*) mkdir -p "$(HOME)/.gemini/config" ;; esac
 	@failed=""; for p in $(STOW_PKGS); do \
-	  if stow "$$p" 2>/dev/null; then echo "  stowed    $$p"; \
-	  else echo "  CONFLICT  $$p"; failed="$$failed $$p"; fi; \
+	  if out=$$(stow "$$p" 2>&1); then echo "  stowed    $$p"; \
+	  else echo "  CONFLICT  $$p"; echo "$$out" | sed 's/^/            /'; failed="$$failed $$p"; fi; \
 	done; \
 	if [ -n "$$failed" ]; then \
 	  echo; echo "A real file sits at the target for:$$failed"; \
@@ -61,7 +61,7 @@ install: ## Check out the submodule, seed settings and secrets, wire hooks, stow
 	@$(MAKE) --no-print-directory t3-service
 
 check: ## Verify every suite link and settings.json, then run the suite's own validator
-	@scripts/links.py
+	@scripts/links.py --packages "$(PACKAGES)"
 	@if [ "$$(git config core.hooksPath)" != ".githooks" ]; then \
 	  echo "  warn  core.hooksPath is not .githooks — run 'make hooks'"; fi
 	@echo
@@ -128,24 +128,30 @@ suite-check:
 	  echo "$(SUITE) is not checked out — run 'make install'"; exit 1; \
 	fi
 
-relink: ## Repair the suite links, then restow so they reach ~
+# Every selected package is restowed and ~ is verified even after a conflict, so
+# one run reports everything wrong; any stow failure still fails the target.
+relink: ## Repair the suite links, restow so they reach ~, then verify ~
 	@scripts/links.py --relink
-	@for p in $(SUITE_PKGS); do \
+	@failed=""; for p in $(SUITE_PKGS); do \
 	  case " $(PACKAGES) " in *" $$p "*) ;; *) continue ;; esac; \
-	  if stow --restow "$$p" 2>/dev/null; then echo "  restowed  $$p"; \
-	  else echo "  CONFLICT  $$p — inspect with 'stow -n --restow $$p'"; fi; \
-	done
+	  if out=$$(stow --restow "$$p" 2>&1); then echo "  restowed  $$p"; \
+	  else echo "  CONFLICT  $$p — inspect with 'stow -n --restow $$p'"; \
+	    echo "$$out" | sed 's/^/            /'; failed="$$failed $$p"; fi; \
+	done; \
+	echo; scripts/links.py --live --packages "$(PACKAGES)" || failed="$$failed live"; \
+	[ -z "$$failed" ]
 
 update: ## Pull the latest agent-suite, relink, and show the pointer to commit
 	@git submodule update --remote --merge $(SUITE)
-	@$(MAKE) --no-print-directory relink
-	@echo
-	@if git diff --quiet -- $(SUITE); then \
+	@$(MAKE) --no-print-directory relink; status=$$?; \
+	echo; \
+	if git diff --quiet -- $(SUITE); then \
 	  echo "agent-suite pointer unchanged."; \
 	else \
 	  git diff --submodule=short -- $(SUITE); \
 	  echo "Commit it with: git add $(SUITE) && git commit -m 'chore($(SUITE)): bump'"; \
-	fi
+	fi; \
+	exit $$status
 
 status: ## Show which packages are stowed, and which this machine skips
 	@for p in $(ALL); do \

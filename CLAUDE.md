@@ -119,7 +119,7 @@ files and private keys goes with it. Run the copy by hand only outside `make ins
 
 ```sh
 make check    # every suite link resolves, then the suite's own validator
-make relink   # repair the links and restow antigravity, claude, codex
+make relink   # repair the links, restow antigravity, claude, codex, then verify ~
 ```
 
 `make check` covers something neither repo's own tooling can. The suite's
@@ -127,7 +127,18 @@ make relink   # repair the links and restow antigravity, claude, codex
 shared to codex upstream can pass every check there while never reaching Codex,
 because the `codex` package has no matching link. `scripts/links.py` owns that
 manifest — the fixed whole-directory and index links plus one per codex skill — and `--relink`
-repairs anything missing, wrong, or stale.
+repairs anything missing, wrong, or stale. It changes nothing unless every suite source
+exists and every package directory is a real directory in this repo, and it replaces or
+removes only links that point into `agent-suite/`; a link aimed anywhere else is left alone.
+
+It then checks every live entry of the selected harnesses under `~` — each whole-directory
+link and every codex skill — and fails unless each resolves to exactly its suite source.
+The selection comes from `--packages`, else `packages.local`, else all three. `--relink`
+touches only the package, so a live entry missing before the restow cannot stop the
+restow that repairs it; `--live` runs the home check alone, after restowing.
+`make relink` restows every selected suite package and verifies ~ even after a
+Stow conflict, printing Stow's own diagnostic, then fails if any step did; `make
+update` still shows the pointer diff before passing that failure on.
 
 `make check` also verifies `claude/.claude/settings.json` exists and carries every
 deny rule and hook from the suite's example, and warns when `core.hooksPath` is unset.

@@ -23,7 +23,9 @@ jobs:
   links:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y stow make
       # test_links.py skips its Stow and Make tests when a tool is missing, so
       # a missing tool would pass green; fail here instead, and on any skip.
@@ -46,8 +48,10 @@ jobs:
     steps:
       # No submodule: make install retrieves the pinned installer from the
       # public agent-suite repository over HTTPS.
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y stow make
@@ -91,23 +95,33 @@ jobs:
   # The submodule's retirement waits on this job.
   migration:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       # The rehearsals start from the legacy revision, so they need full history.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y stow make
       - run: command -v stow && command -v make && command -v git && python3 --version
+      # The rehearsals fetch the suite from github.com, so one retry absorbs a
+      # transient network failure; a real regression fails both attempts.
       - name: Rehearse the migration
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           set -o pipefail
-          python3 scripts/test_agent_suite.py 2>&1 | tee "$RUNNER_TEMP/test_agent_suite.log"
-          if grep -q 'skipped=' "$RUNNER_TEMP/test_agent_suite.log"; then
-            echo "::error::scripts/test_agent_suite.py skipped tests; every rehearsal must run in CI"
-            exit 1
-          fi
+          for attempt in 1 2; do
+            log="$RUNNER_TEMP/test_agent_suite.$attempt.log"
+            if python3 scripts/test_agent_suite.py 2>&1 | tee "$log"; then
+              if grep -q 'skipped=' "$log"; then
+                echo "::error::scripts/test_agent_suite.py skipped tests; every rehearsal must run in CI"
+                exit 1
+              fi
+              exit 0
+            fi
+            [ "$attempt" = 1 ] && echo "::warning::migration rehearsal failed; retrying once"
+          done
+          exit 1

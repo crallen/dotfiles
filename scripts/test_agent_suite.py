@@ -24,6 +24,8 @@ The rehearsals cover:
 - migration from the legacy layout, set up by the legacy revision's own `make
   install`, through the transition across the Section 4 matrix, then on to the
   current revision;
+- the README's safe order for a legacy machine: install at the transition
+  before the pull, or run main's installer from the legacy checkout;
 - a machine skipping the transition, pulling the current revision straight
   from the legacy layout;
 - real Stow install and restow of Claude's personal content, with the legacy
@@ -319,7 +321,9 @@ class Machine:
             XDG_DATA_HOME=str(self.home / ".local/share"),
             XDG_STATE_HOME=str(self.home / ".local/state"),
             XDG_CACHE_HOME=str(self.home / ".cache"),
+            TMPDIR=str(tmp / "tmpdir"),  # what a README block's mktemp creates stays in the machine
         )
+        (tmp / "tmpdir").mkdir()
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
         self.env["PATH"] = f"{bin_dir}:{self.env['PATH']}"
@@ -347,7 +351,8 @@ class Machine:
                               env=env or self.env, capture_output=True, text=True, timeout=TIMEOUT)
 
     def sh(self, script: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["sh", "-eu", "-c", script], cwd=cwd or self.root, env=self.env,
+        """Run a script the way a user pastes it into an interactive shell: without errexit or nounset."""
+        return subprocess.run(["sh", "-c", script], cwd=cwd or self.root, env=self.env,
                               capture_output=True, text=True, timeout=TIMEOUT)
 
     def pull(self, ref: str) -> None:
@@ -362,6 +367,19 @@ class Machine:
     def retire(self) -> None:
         """Pull the revision under test, which no longer tracks the submodule or the package links."""
         self.pull("current")
+
+    def publish_retirement(self) -> None:
+        """Move this machine's origin main on to the revision under test, as merging the retirement does.
+
+        The shared origin keeps main at the legacy revision, so the machine gets an origin of its own.
+        """
+        origin = self.tmp / "origin.git"
+        _git("clone", "--quiet", "--bare", "--shared", str(self.fx.origin), str(origin))
+        _git("update-ref", "refs/heads/main", self.fx.current, cwd=origin)
+        self.git("remote", "set-url", "origin", str(origin))
+
+    def head(self) -> str:
+        return self.git("rev-parse", "HEAD").stdout.strip()
 
     def lock_revision(self) -> str:
         return json.loads((self.root / "agent-suite.lock").read_text())["revision"]
@@ -496,6 +514,22 @@ class RehearsalCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="machine-")
         self.addCleanup(_cleanup, tmp)
         self.m = Machine(Path(tmp.name).resolve(), fixtures)
+
+    def readme(self, *markers: str) -> subprocess.CompletedProcess[str]:
+        """README blocks one at a time, as a user runs them, stopping at the first that fails.
+
+        Each runs without errexit, so each must stop at its own first failure; make reads PACKAGES from the
+        environment.
+        """
+        self.m.env["PACKAGES"] = ALL_PACKAGES
+        try:
+            for marker in markers:
+                result = self.m.sh(readme_block(marker))
+                if result.returncode != 0:
+                    break
+            return result
+        finally:
+            self.m.env.pop("PACKAGES")
 
     def assertExit(self, result: subprocess.CompletedProcess[str], code: int) -> None:
         self.assertEqual(result.returncode, code,
@@ -868,6 +902,88 @@ class SkippedTransitionTest(RehearsalCase):
         self.assertEqual(self.m.git("diff", "--cached", "--name-only").stdout, "")
 
 
+class LegacyOrderTest(RehearsalCase):
+    """A machine still on the legacy revision follows the README's order: migrate first, then pull."""
+
+    CHILDREN = {"skills/synced/note.md": ("skills/synced/note.md", "synthetic synced skill\n"),
+                "platforms/claude/agents/my-agent.md": ("agents/my-agent.md", "synthetic personal agent\n")}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.payload = self.m.legacy_install()
+        self.m.t3_log.unlink(missing_ok=True)
+        self.m.publish_retirement()
+
+    def assertMigratedOnCurrent(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.assertExit(result, 0)
+        self.assertEqual(self.m.head(), self.m.fx.current)
+        self.assertSuiteInstalled(*HARNESSES)
+        self.assertSettingsMigrated(self.payload)
+        self.assertPersonalPreserved()
+        self.assertStylesResolve()
+        self.assertIn("service install", self.m.t3_calls())
+        self.assertEqual(set(self.m.t3_calls()), {"service install"})
+        self.assertExit(self.m.make("check", packages=ALL_PACKAGES), 0)
+        self.assertTrue((self.m.root / "agent-suite/skills").is_dir(), "the residual checkout was removed")
+
+    def add_children(self) -> None:
+        for rel, (_live, text) in self.CHILDREN.items():
+            path = self.m.root / "agent-suite" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def assertChildrenRestored(self) -> None:
+        for rel, (live, text) in self.CHILDREN.items():
+            with self.subTest(child=live):
+                self.assertFalse((self.m.home / ".claude" / live).is_symlink())
+                self.assertEqual((self.m.home / ".claude" / live).read_text(), text)
+                self.assertEqual((self.m.root / "agent-suite" / rel).read_text(), text)
+
+    def test_preferred_installs_at_the_transition_before_the_pull(self) -> None:
+        self.assertMigratedOnCurrent(self.readme(PREFERRED))
+
+    def test_fallback_runs_mains_installer_from_a_clean_legacy_checkout(self) -> None:
+        self.assertEqual(self.m.git("status", "--porcelain", cwd=self.m.root / "agent-suite").stdout, "")
+
+        result = self.readme(FORWARD)
+
+        self.assertMigratedOnCurrent(result)
+        self.assertIn("adopted", result.stdout + result.stderr)
+        self.assertEqual(os.listdir(self.m.tmp / "tmpdir"), [], "the block left its temporary directory")
+
+    def test_fallback_refusal_keeps_the_legacy_revision_then_relocation_completes_it(self) -> None:
+        self.add_children()
+        before = self.m.snapshot()
+
+        refused = self.readme(FORWARD)  # pasted: no errexit, so the block itself must stop
+
+        self.assertFailed(refused)
+        for name in ("synced", "my-agent.md"):
+            self.assertIn(name, refused.stdout + refused.stderr)
+        self.assertEqual(self.m.head(), self.m.fx.legacy)
+        self.assertLegacyLinks(*HARNESSES)
+        self.assertHomeUnchanged(before)
+        self.assertEqual(self.m.t3_calls(), [])
+
+        self.assertExit(self.readme(RELOCATE_CLAUDE), 0)
+        self.assertMigratedOnCurrent(self.readme(FORWARD))
+        self.assertChildrenRestored()
+
+    def test_preferred_refusal_at_the_transition_then_relocation_completes_it(self) -> None:
+        self.add_children()
+
+        refused = self.readme(PREFERRED)
+
+        self.assertFailed(refused)
+        self.assertEqual(self.m.head(), self.m.fx.transitional)
+        self.assertLegacyLinks(*HARNESSES)
+        self.assertEqual(self.m.t3_calls(), [])
+
+        self.assertExit(self.readme(RELOCATE_CLAUDE), 0)
+        self.assertMigratedOnCurrent(self.readme(PREFERRED))
+        self.assertChildrenRestored()
+
+
 # ---------------------------------------------------------------- real restows
 
 
@@ -931,29 +1047,51 @@ class RestowTest(RehearsalCase):
         self.assertFalse((self.m.home / ".claude/output-styles").is_symlink())
 
 
-# ---------------------------------------------------------------- reversal
+# ---------------------------------------------------------------- README procedures
 
 
 # The documented procedures are run exactly as README.md gives them, so the
 # rehearsal and the instructions cannot drift apart.
-def readme_block(first_line: str) -> str:
-    """The shell block in README.md whose first line starts with `first_line`, dedented."""
+def readme_block(marker: str) -> str:
+    """The one sh block in README.md containing `marker`, dedented."""
     text = (REPO / "README.md").read_text()
+    found = []
     for match in re.finditer(r"^( *)```sh\n(.*?)^\1```", text, re.MULTILINE | re.DOTALL):
         indent = len(match.group(1))
         block = "".join(line[indent:] for line in match.group(2).splitlines(keepends=True))
-        if block.startswith(first_line):
-            return block
-    raise AssertionError(f"README.md has no sh block starting with {first_line!r}")
+        if marker in block:
+            found.append(block)
+    if len(found) != 1:
+        raise AssertionError(f"README.md has {len(found)} sh blocks containing {marker!r}, not one")
+    return found[0]
 
 
 SETTINGS_FROM_LIVE = "cp -p ~/.claude/settings.json claude/.claude/settings.json"
 SETTINGS_FROM_BACKUP = 'backup=$(ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/agent-suite/backups/'
 REVERSAL = "~/.local/bin/agent-suite uninstall"
-PRESERVE = "backup=$(mktemp -d ~/agent-suite-backup."
+PRESERVE = "mktemp -d ~/agent-suite-backup."
 FOLDED_ROOT = "pkg=codex/.codex root=~/.codex"
-RELOCATE_CLAUDE = "backup=$(mktemp -d ~/claude-entries."
-FORWARD = "forward=$(mktemp -d)"
+RELOCATE_CLAUDE = "mktemp -d ~/claude-entries."
+PREFERRED = 'git cat-file -e "$retired^:agent-suite.lock"'
+FORWARD = 'git show FETCH_HEAD:scripts/bootstrap-agent-suite.py'
+
+
+class ReadmeBlockTest(unittest.TestCase):
+    """Every rehearsed block stops at its first failure without errexit, as pasted."""
+
+    def test_each_block_stops_at_its_first_failure(self) -> None:
+        for marker in (SETTINGS_FROM_LIVE, SETTINGS_FROM_BACKUP, REVERSAL, PRESERVE, FOLDED_ROOT,
+                       RELOCATE_CLAUDE, PREFERRED, FORWARD):
+            with self.subTest(block=marker):
+                block = readme_block(marker).rstrip("\n")
+                if block.startswith("(\n  set -e\n"):
+                    self.assertTrue(block.endswith("\n)"), "the errexit subshell is not the whole block")
+                    continue
+                commands = re.sub(r"\\\n", " ", block).splitlines()
+                for line in commands[:-1]:
+                    if line.endswith(("&&", "|", "do", "then", "else", "{")) or re.fullmatch(r"\w+=\S+( \w+=\S+)*", line):
+                        continue
+                    self.fail(f"a failure on this line would not stop the block: {line!r}")
 
 
 class RecoveryTest(RehearsalCase):
@@ -1064,18 +1202,9 @@ class ReversalTest(RehearsalCase):
         self.assertExit(self.m.make("install", packages=ALL_PACKAGES), 0)
         return payload
 
-    def run_readme(self, *first_lines: str) -> subprocess.CompletedProcess[str]:
-        """README blocks in order, stopping at the first failure; make reads PACKAGES from the environment."""
-        script = "".join(readme_block(line) for line in first_lines)
-        self.m.env["PACKAGES"] = ALL_PACKAGES
-        try:
-            return self.m.sh(script)
-        finally:
-            self.m.env.pop("PACKAGES")
-
     def reverse(self, settings_step: str) -> subprocess.CompletedProcess[str]:
         self.assertIn(f"checkout --quiet --detach {LEGACY}", readme_block(REVERSAL))
-        return self.run_readme(settings_step, REVERSAL)
+        return self.readme(settings_step, REVERSAL)
 
     def assertLegacyRestored(self, settings: bytes) -> None:
         self.assertLegacyLinks(*HARNESSES)
@@ -1100,9 +1229,11 @@ class ReversalTest(RehearsalCase):
 
         # And forward again, through the README: main no longer holds the package links that prove the legacy
         # ones, so its installer adopts them from the legacy checkout before main is checked out.
-        forward = self.run_readme(FORWARD)
+        self.m.publish_retirement()
+        forward = self.readme(FORWARD)
         self.assertExit(forward, 0)
-        self.assertEqual(self.m.git("rev-parse", "HEAD").stdout.strip(), self.m.fx.current)
+        self.assertEqual(self.m.head(), self.m.fx.current)
+        self.assertEqual(os.listdir(self.m.tmp / "tmpdir"), [], "the forward block left its temporary directory")
         self.assertSuiteInstalled(*HARNESSES)
         self.assertFalse(live.is_symlink())
         self.assertEqual(live.read_bytes(), newer)
@@ -1419,6 +1550,9 @@ def _on_a_drifted_pin(case: type[RehearsalCase], *tests: str) -> type[RehearsalC
 DriftedDirectMigrationTest = _on_a_drifted_pin(
     DirectMigrationTest, "test_complete_legacy_layout_migrates_every_harness_and_keeps_personal_content",
     "test_repeat_migration_changes_nothing")
+DriftedLegacyOrderTest = _on_a_drifted_pin(
+    LegacyOrderTest, "test_preferred_installs_at_the_transition_before_the_pull",
+    "test_fallback_runs_mains_installer_from_a_clean_legacy_checkout")
 DriftedRestowTest = _on_a_drifted_pin(RestowTest, "test_install_and_restow_with_legacy_entries_present_then_removed")
 DriftedRecoveryTest = _on_a_drifted_pin(
     RecoveryTest, "test_claude_data_in_the_legacy_links_relocates_through_the_readme_procedure")

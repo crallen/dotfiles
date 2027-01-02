@@ -103,10 +103,11 @@ installs its launcher at `~/.local/bin/agent-suite`.
 
 A machine set up by an older revision of this repo has Stow links from `~/.claude`,
 `~/.codex` and `~/.gemini/config` into the packages, and `~/.claude/settings.json`
-as a link to a gitignored file in the `claude` package. First follow
+as a link to a gitignored file in the `claude` package. Migrate it before it pulls
+this revision, in the order
 [Before the pull that retires the submodule](#before-the-pull-that-retires-the-submodule)
-if the `agent-suite/` checkout may hold work of your own. After the pull the
-package links those links passed through are gone, so the links in `~` dangle.
+gives, while the package links still prove the links in `~`. After a plain pull
+those package links are gone, so the links in `~` dangle.
 `make install` adopts them anyway: the installer proves each one is a link this repo
 created from its literal legacy path, replaces it with its own, and moves the
 settings into a private local file, keeping a backup under
@@ -130,23 +131,25 @@ the link. To recover:
 
    ```sh
    pkg=codex/.codex root=~/.codex
-   backup=$(mktemp -d ~/harness-backup.XXXXXX)
-   cp -a "$pkg"/. "$backup"/ && chmod 700 "$backup"
-   unlink "$root"
-   mkdir "$root"
-   cp -a "$backup"/. "$root"/
-   git ls-files -- "$pkg" | while IFS= read -r tracked; do rm -f "$root/${tracked#"$pkg"/}"; done
-   git clean -qfdX -- "$pkg"
+   backup=$(mktemp -d ~/harness-backup.XXXXXX) &&
+   cp -a "$pkg"/. "$backup"/ && chmod 700 "$backup" &&
+   unlink "$root" && mkdir "$root" &&
+   cp -a "$backup"/. "$root"/ &&
+   git ls-files -- "$pkg" | while IFS= read -r tracked; do rm -f "$root/${tracked#"$pkg"/}"; done &&
+   git clean -qfdX -- "$pkg" &&
    git clean --dry-run -dX -- "$pkg"
    ```
 
    This keeps a private copy of the package in `$backup`, replaces the root link with
    a real directory holding everything the harness wrote (runtime configuration,
    sessions, credentials, personal skills) minus the suite's tracked entries, which
-   the installer creates, then removes the ignored runtime files from the package so
-   Stow can never link them again. The last line prints nothing once none are left;
-   `git status -- "$pkg"` shows any untracked personal content still there to commit
-   or move.
+   the installer creates, then removes the ignored files from the package so Stow
+   can never link them again. It stops at the first step that fails. The last line
+   prints nothing once none are left. `codex/.codex` and `antigravity/.gemini` are
+   ignored whole, so that removes everything in them, personal content included;
+   `$root` and `$backup` still hold it. In `claude/.claude`, where only runtime files
+   are ignored, `git status -- "$pkg"` shows any personal content still there
+   (`output-styles/`) to commit or move.
 3. Run `make install` again, and delete `$backup` once the harness works.
 
 **Claude skills and agents.** Before the installer, `~/.claude/skills` and
@@ -165,22 +168,29 @@ nothing for any harness until both are moved. To relocate them:
    installer links them.
 
    ```sh
-   backup=$(mktemp -d ~/claude-entries.XXXXXX)
-   git -C agent-suite status --porcelain --ignored --untracked-files=normal -- skills platforms/claude/agents |
-     sed -n 's/^[?!][?!] //p' | while IFS= read -r path; do
+   (
+     set -e
+     backup=$(mktemp -d ~/claude-entries.XXXXXX)
+     echo "copying into $backup" >&2
+     untracked=$(git -C agent-suite status --porcelain --ignored --untracked-files=normal -- skills platforms/claude/agents)
+     printf '%s\n' "$untracked" | sed -n 's/^[?!][?!] //p' | while IFS= read -r path; do
        mkdir -p "$backup/$(dirname "$path")"
        cp -a "agent-suite/$path" "$backup/$path"
      done
-   for entry in skills agents; do
-     if [ "$entry" = skills ]; then from=skills; else from=platforms/claude/agents; fi
-     mv ~/.claude/"$entry" "$backup/$entry.link"
-     mkdir ~/.claude/"$entry"
-     if [ -d "$backup/$from" ]; then cp -a "$backup/$from"/. ~/.claude/"$entry"/; fi
-   done
-   ls -A ~/.claude/skills ~/.claude/agents
+     for entry in skills agents; do
+       if [ "$entry" = skills ]; then from=skills; else from=platforms/claude/agents; fi
+       mv ~/.claude/"$entry" "$backup/$entry.link"
+       mkdir ~/.claude/"$entry"
+       if [ -d "$backup/$from" ]; then cp -a "$backup/$from"/. ~/.claude/"$entry"/; fi
+     done
+     ls -A ~/.claude/skills ~/.claude/agents
+   )
    ```
 
-3. Check the restored files the last line lists, then run `make install` again.
+   The block runs in a subshell that stops at the first failing command, and prints
+   the directory it copies into.
+3. Check the restored files the last line lists, then run `make install` again, or
+   the block that stopped, if you are migrating before the pull.
 
 The block reads the untracked entries from the residual `agent-suite/` checkout. If
 that checkout is gone, recover them from a backup instead, then move the two links
@@ -189,8 +199,9 @@ aside and create the directories by hand.
 ### Before the pull that retires the submodule
 
 This revision stops tracking `agent-suite/`. On a machine still on an older one, the
-pull that brings it must leave the checkout alone, and any work kept only there
-depends on this repo's `.git/modules`, so before pulling:
+pull that brings it must leave the checkout alone, any work kept only there
+depends on this repo's `.git/modules`, and the migration is safest before the pull,
+while the package links still prove the links in `~`. So, before pulling:
 
 1. In `agent-suite/`, run `git status` and `git rev-parse --absolute-git-dir`, and
    look at local branches (`git branch -vv`), stashes (`git stash list`), other
@@ -201,19 +212,24 @@ depends on this repo's `.git/modules`, so before pulling:
    `~/.local/share/agent-suite`. From inside `agent-suite/`:
 
    ```sh
-   backup=$(mktemp -d ~/agent-suite-backup.XXXXXX)
-   echo "copying into $backup" >&2
-   git clone --quiet --no-local . "$backup"
-   git push --quiet "$backup" 'refs/heads/*:refs/heads/*' HEAD:refs/heads/preserved-head
-   n=0; while git rev-parse --quiet --verify "stash@{$n}" >/dev/null; do
-     git push --quiet "$backup" "stash@{$n}:refs/heads/preserved-stash-$n"; n=$((n + 1)); done
-   git -C "$backup" checkout --quiet --detach preserved-head
-   git diff --cached --binary > "$backup/.git/preserved-staged.patch"
-   { git diff -z --name-only --diff-filter=d HEAD; git ls-files -z --others; } |
-     tar --null -T - -cf - | tar -xf - -C "$backup"
-   diff -rq --exclude=.git . "$backup"
-   for ref in $(git for-each-ref --format='%(refname:short)' refs/heads); do
-     [ "$(git rev-parse "$ref")" = "$(git -C "$backup" rev-parse "$ref")" ] || echo "MISSING $ref"; done
+   (
+     set -e
+     backup=$(mktemp -d ~/agent-suite-backup.XXXXXX)
+     echo "copying into $backup" >&2
+     git clone --quiet --no-local . "$backup"
+     git push --quiet "$backup" 'refs/heads/*:refs/heads/*' HEAD:refs/heads/preserved-head
+     n=0; while git rev-parse --quiet --verify "stash@{$n}" >/dev/null; do
+       git push --quiet "$backup" "stash@{$n}:refs/heads/preserved-stash-$n"; n=$((n + 1)); done
+     git -C "$backup" checkout --quiet --detach preserved-head
+     git diff --cached --binary > "$backup/.git/preserved-staged.patch"
+     { git diff -z --name-only --diff-filter=d HEAD; git ls-files -z --others; } |
+       tar --null -T - -cf - | tar -xf - -C "$backup"
+     diff -rq --exclude=.git . "$backup"
+     missing=0
+     for ref in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+       [ "$(git rev-parse "$ref")" = "$(git -C "$backup" rev-parse "$ref")" ] || { echo "MISSING $ref"; missing=1; }; done
+     [ "$missing" = 0 ]
+   )
    ```
 
    The copy goes into a new private directory whose name the block prints. The
@@ -221,12 +237,50 @@ depends on this repo's `.git/modules`, so before pulling:
    checked-out commit as `preserved-head` (a detached one included), each stash as
    `preserved-stash-<n>`, the staged changes as `.git/preserved-staged.patch`, and
    the untracked, ignored, staged and unstaged files, which stay out of its
-   history. `diff` and the last loop print nothing when the copy is complete; if
-   either prints anything, or another worktree holds work, stop and preserve it by
+   history. The block runs in a subshell that stops at the first failing command.
+   `diff` and the last loop print nothing when the copy is complete; if the block
+   fails or prints anything, or another worktree holds work, stop and preserve it by
    hand. Point any development override at the copy
    (`agent-suite dev enable <harness> --source <the printed directory>`).
-3. Pull with recursion off:
-   `git -c submodule.recurse=false pull --no-recurse-submodules`.
+3. From the dotfiles checkout, migrate, then pull with recursion off. Each block
+   below stops at its first failing step, before it pulls; fix what it reports and
+   run the same block again. The preferred order installs at the transitional
+   revision, the last one that tracks both the submodule and `agent-suite.lock`,
+   where the package links still prove every link in `~`, and only then pulls:
+
+   ```sh
+   git fetch --quiet --no-recurse-submodules origin main &&
+   retired=$(git log -1 --format=%H FETCH_HEAD -- .gitmodules) &&
+   git cat-file -e "$retired^:agent-suite.lock" &&
+   git -c submodule.recurse=false checkout --quiet --detach "$retired^" &&
+   make install &&
+   git -c submodule.recurse=false checkout --quiet main &&
+   git -c submodule.recurse=false pull --quiet --no-recurse-submodules --ff-only origin main &&
+   make install
+   ```
+
+   `git cat-file` fails when `main` holds no such revision, for instance when both
+   were squashed into one commit. Then run `main`'s installer from the legacy
+   checkout instead, while its links still resolve, and pull only once it succeeds,
+   with a `--harness` for each harness the machine uses:
+
+   ```sh
+   forward=$(mktemp -d) &&
+   git fetch --quiet --no-recurse-submodules origin main &&
+   git show FETCH_HEAD:scripts/bootstrap-agent-suite.py > "$forward/bootstrap-agent-suite.py" &&
+   git show FETCH_HEAD:agent-suite.lock > "$forward/agent-suite.lock" &&
+   test -s "$forward/bootstrap-agent-suite.py" && test -s "$forward/agent-suite.lock" &&
+   python3 -I "$forward/bootstrap-agent-suite.py" install --harness claude --harness codex --harness antigravity \
+     --dotfiles-root "$PWD" --lock-file "$forward/agent-suite.lock" &&
+   git -c submodule.recurse=false checkout --quiet main &&
+   git -c submodule.recurse=false pull --quiet --no-recurse-submodules --ff-only origin main &&
+   rm -rf "$forward" &&
+   make install
+   ```
+
+   If either block stops naming `~/.claude/skills` or `~/.claude/agents`, move
+   them as [Claude skills and agents](#moving-a-machine-from-the-submodule)
+   describes (its block works here too), then run the same block again.
 4. Leave whatever remains in `agent-suite/` and `.git/modules/agent-suite` alone.
    `.gitignore` keeps the checkout out of Git. Check it against your copy and
    remove it yourself only when you are sure; `make install` no longer needs it
@@ -245,15 +299,16 @@ keeping any edits made since the migration. From the dotfiles checkout, copy the
 live file:
 
 ```sh
-cp -p ~/.claude/settings.json claude/.claude/settings.json
+cp -p ~/.claude/settings.json claude/.claude/settings.json &&
 cmp ~/.claude/settings.json claude/.claude/settings.json
 ```
 
 or, when the live file is gone, the newest backup the installer kept:
 
 ```sh
-backup=$(ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/agent-suite/backups/*/settings.json | head -n 1)
-cp -p "$backup" claude/.claude/settings.json
+backup=$(ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/agent-suite/backups/*/settings.json | head -n 1) &&
+test -n "$backup" &&
+cp -p "$backup" claude/.claude/settings.json &&
 cmp "$backup" claude/.claude/settings.json
 ```
 
@@ -263,32 +318,23 @@ the machine uses, link the settings back to the package and check it, then check
 out the legacy revision with recursion off and let its Makefile restow:
 
 ```sh
-~/.local/bin/agent-suite uninstall --harness claude --harness codex --harness antigravity
-rm -f ~/.claude/settings.json
-ln -s ../dotfiles/claude/.claude/settings.json ~/.claude/settings.json
-cmp ~/.claude/settings.json claude/.claude/settings.json
-git -c submodule.recurse=false checkout --quiet --detach b171aa2
+~/.local/bin/agent-suite uninstall --harness claude --harness codex --harness antigravity &&
+rm -f ~/.claude/settings.json &&
+ln -s ../dotfiles/claude/.claude/settings.json ~/.claude/settings.json &&
+cmp ~/.claude/settings.json claude/.claude/settings.json &&
+git -c submodule.recurse=false checkout --quiet --detach b171aa2 &&
 make install && make relink
 ```
 
 The relative link assumes the checkout is `~/dotfiles`; adjust it otherwise, since
-Stow ignores absolute links. Run the steps one at a time and stop at the first
-failure. The installed launcher and versions stay in `~/.local` unused; the
-installer's README describes removing them.
+Stow ignores absolute links. Each block stops at its first failing step; run the
+next only when the one before it succeeded. The installed launcher and versions
+stay in `~/.local` unused; the installer's README describes removing them.
 
-To migrate again, let `main`'s installer adopt the legacy links while the legacy
-revision still holds the package links that prove them, then switch back, with a
-`--harness` for each harness the machine uses:
-
-```sh
-forward=$(mktemp -d)
-git show main:scripts/bootstrap-agent-suite.py > "$forward/bootstrap-agent-suite.py"
-git show main:agent-suite.lock > "$forward/agent-suite.lock"
-python3 -I "$forward/bootstrap-agent-suite.py" install --harness claude --harness codex --harness antigravity \
-  --dotfiles-root "$PWD" --lock-file "$forward/agent-suite.lock"
-git -c submodule.recurse=false checkout --quiet main
-make install
-```
+To migrate again, run the second block of step 3 in
+[Before the pull that retires the submodule](#before-the-pull-that-retires-the-submodule):
+`main`'s installer adopts the legacy links while the legacy revision still holds the
+package links that prove them, and only then does the block switch back to `main`.
 
 ## What lives here
 

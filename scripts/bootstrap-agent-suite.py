@@ -19,7 +19,10 @@ fetches and runs nothing and needs no installation.
 3. With the launcher installed at `~/.local/bin/agent-suite`, run it by
    absolute path with the command, the selected harnesses, `--lock-file` and
    `--dotfiles-root`. The installed CLI decides which installer performs the
-   operation and never moves the pin.
+   operation and never moves the pin. Anything at that path that is not the
+   suite's launcher (a regular file, not a link, whose second line is the
+   installer's `# agent-suite launcher` marker) is refused with exit 2 and
+   never run.
 4. Otherwise, for `install` only, retrieve the pinned revision into a
    temporary directory: fetch the approved repository's default branch with
    full history, fetch the pinned commit if it is not on it, require that the
@@ -32,7 +35,8 @@ or a rejected or unreachable revision and 2 for invalid arguments or a
 missing prerequisite. The lock file is read, never written.
 
 This file stays parseable by any Python 3 so an older interpreter gets
-setup instructions and exit 2 instead of a syntax error.
+setup instructions and exit 2 instead of a syntax error; `verify-lock`,
+which is standard library only, runs on any Python 3.
 """
 
 import json
@@ -56,6 +60,8 @@ VERIFY_COMMAND = "verify-lock"
 LOCK_NAME = "agent-suite.lock"
 ENTRY_SCRIPT = os.path.join("scripts", "install.py")
 HANDOFF = "AGENT_SUITE_BOOTSTRAP_REVISION"  # the installer's own handoff; never passed on from here
+# The second line of the launcher the installer places (agent-suite scripts/install_bootstrap.py).
+LAUNCHER_MARKER = b"# agent-suite launcher\n"
 
 EXIT_OK, EXIT_REJECTED, EXIT_USAGE = 0, 1, 2
 
@@ -65,12 +71,15 @@ _UPSTREAM_REF = "refs/agent-suite/upstream"
 # The installer's Git policy (agent-suite scripts/install_git.py): no system or
 # global configuration, so `url.*.insteadOf` cannot redirect the approved
 # repository; no replace refs, grafts or commit graph, so ancestry comes from
-# the commit objects themselves; no hooks and no `ext` transport.
+# the commit objects themselves; no hooks, no personal attributes file
+# (~/.config/git/attributes applies without any configuration) and no `ext`
+# transport.
 _GIT_SETTINGS = [
     "-c", "core.useReplaceRefs=false",
     "-c", "core.commitGraph=false",
     "-c", "core.fsmonitor=false",
     "-c", "core.hooksPath=/dev/null",
+    "-c", "core.attributesFile=/dev/null",
     "-c", "core.untrackedCache=false",
     "-c", "protocol.ext.allow=never",
     "-c", "submodule.recurse=false",
@@ -275,6 +284,33 @@ def launcher_path(environ):
     return os.path.join(home, ".local", "bin", "agent-suite")
 
 
+def launcher_state(path):
+    """None when nothing is at `path`, else whether the suite's launcher there is executable.
+
+    Raises BootstrapError (exit 2) when something else is there: a link, a
+    non-regular file or a file without the launcher's marker, such as a pipx
+    console script of the same name.
+    """
+    foreign = BootstrapError("%s exists and is not the agent-suite launcher; it was not run. Move it aside "
+                             "and rerun `make install` to install the suite's own launcher" % path)
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise foreign
+        # O_NOFOLLOW and the second check close the gap if the path changes meanwhile.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise BootstrapError("%s cannot be read: %s" % (path, error.strerror))
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise foreign
+        handle.readline()
+        if handle.readline() != LAUNCHER_MARKER:
+            raise foreign
+    return os.access(path, os.X_OK)
+
+
 def installer_arguments(command, harnesses, lock_file, dotfiles_root, extra):
     if command in SCOPED_COMMANDS:
         scoped = []
@@ -315,7 +351,8 @@ def parse_arguments(argv, default_root):
 def run(argv, environ, version_info=None):
     """The bootstrap; returns its exit code."""
     version_info = tuple(version_info or sys.version_info)[:2]
-    if version_info < REQUIRED:
+    # verify-lock is stdlib-only and offline, so the pre-commit hook guards the pin on any Python 3.
+    if version_info < REQUIRED and list(argv)[:1] != [VERIFY_COMMAND]:
         sys.stderr.write(
             "agent-suite: error: Python %d.%d or newer is required, but %s is %d.%d.\n"
             "Install Python %d.%d+ (for example from your package manager, Homebrew or python.org)\n"
@@ -336,7 +373,7 @@ def run(argv, environ, version_info=None):
             return EXIT_OK
         arguments = installer_arguments(command, harnesses, lock, root, extra)
         launcher = launcher_path(environ)
-        if os.path.isfile(launcher) and os.access(launcher, os.X_OK):
+        if launcher_state(launcher):
             return _run([launcher] + arguments, environ)
         if command != "install":
             raise BootstrapError("agent-suite is not installed at %s; run `make install` first" % launcher)
@@ -380,9 +417,21 @@ def installed_stable(environ):
     return name if _SHA.match(name) else None
 
 
+def exit_on_termination():
+    """Turn SIGTERM and SIGHUP into SystemExit(128+N), so cleanup such as the temporary checkout's still runs."""
+    import signal
+
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
+
+
 def _note(message):
     sys.stderr.write("agent-suite: %s\n" % message)
 
 
 if __name__ == "__main__":
+    exit_on_termination()
     sys.exit(run(sys.argv[1:], os.environ))

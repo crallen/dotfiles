@@ -34,6 +34,7 @@ PACKAGES_COPIED = ("antigravity", "claude", "codex", "ghostty", "neovim", "stars
 
 FAKE_LAUNCHER = """\
 #!{python}
+# agent-suite launcher
 import json, os, sys
 home = os.environ["HOME"]
 with open(os.path.join(home, "launcher.log"), "a") as handle:

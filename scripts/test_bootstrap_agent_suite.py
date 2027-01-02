@@ -16,9 +16,11 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -34,7 +36,10 @@ _spec.loader.exec_module(bootstrap)
 
 # The installer a fixture revision carries: it records how it was run into $HOME.
 FAKE_INSTALLER = """\
-import json, os, sys
+import json, os, sys, time
+if os.environ.get("FAKE_HANG"):
+    open(os.environ["FAKE_HANG"], "w").close()
+    time.sleep(60)
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 with open(os.path.join(root, ".git", "HEAD")) as handle:
     head = handle.read().strip()
@@ -46,6 +51,7 @@ sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 
 FAKE_LAUNCHER = """\
 #!{python}
+# agent-suite launcher
 import json, os, sys
 with open(os.path.join(os.environ["HOME"], "launcher.json"), "w") as handle:
     json.dump({{"argv": sys.argv[1:], "handoff": os.environ.get("AGENT_SUITE_BOOTSTRAP_REVISION")}}, handle)
@@ -265,6 +271,33 @@ class CommandLineTest(Sandbox):
         self.assertEqual(result.returncode, 2)
         self.assertIn("not installed", result.stderr)
 
+    def test_refuses_a_foreign_executable_at_the_launcher_path(self) -> None:
+        """A pipx console script or anything else without the launcher's marker is never run."""
+        self.write_lock()
+        launcher = self.home / ".local" / "bin" / "agent-suite"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(f"#!{sys.executable}\n# -*- coding: utf-8 -*-\nimport json, os\n"
+                            "open(os.path.join(os.environ['HOME'], 'launcher.json'), 'w').write('{}')\n")
+        launcher.chmod(0o755)
+        for command in ("install", "check"):
+            with self.subTest(command=command):
+                result = self.run_script(command, "--harness", "codex")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("is not the agent-suite launcher", result.stderr)
+                self.assertIsNone(self.recorded("launcher.json"))
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+    def test_refuses_a_link_at_the_launcher_path_even_to_a_real_launcher(self) -> None:
+        self.write_lock()
+        real = self.place_launcher()
+        moved = self.root / "elsewhere-agent-suite"
+        real.rename(moved)
+        real.symlink_to(moved)
+        result = self.run_script("--harness", "codex")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("is not the agent-suite launcher", result.stderr)
+        self.assertIsNone(self.recorded("launcher.json"))
+
     def test_rejects_unknown_harnesses_and_commands(self) -> None:
         self.write_lock()
         self.assertEqual(self.run_script("--harness", "zsh").returncode, 2)
@@ -399,6 +432,42 @@ class PinnedRetrievalTest(Sandbox):
             self.rejected(self.upstream.fork, "not on the default branch")
 
 
+class HardeningTest(Sandbox):
+    def setUp(self) -> None:
+        super().setUp()
+        self.upstream = Upstream(self.root)
+
+    def test_a_personal_git_attributes_file_cannot_rewrite_the_checkout(self) -> None:
+        attributes = self.home / ".config" / "git" / "attributes"
+        attributes.parent.mkdir(parents=True)
+        attributes.write_text("* text eol=crlf\n")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            checkout = bootstrap.retrieve(self.upstream.url, self.upstream.first, str(self.temp))
+        self.assertNotIn(b"\r", (Path(checkout) / "scripts" / "install.py").read_bytes())
+
+    def test_sigterm_still_removes_the_temporary_storage(self) -> None:
+        started = self.root / "started"
+        driver = (
+            "import importlib.util, signal, sys, tempfile\n"
+            "spec = importlib.util.spec_from_file_location('b', sys.argv[1])\n"
+            "b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)\n"
+            "tempfile.tempdir = sys.argv[2]\n"
+            "b.exit_on_termination()\n"
+            "b.install_pinned(sys.argv[3], sys.argv[4], ['install'], {'HOME': sys.argv[5], 'FAKE_HANG': sys.argv[6],"
+            " 'PATH': '/usr/bin:/bin'})\n")
+        process = subprocess.Popen([sys.executable, "-c", driver, str(SCRIPT), str(self.temp), self.upstream.url,
+                                    self.upstream.first, str(self.home), str(started)])
+        self.addCleanup(process.kill)
+        for _ in range(300):
+            if started.exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue(started.exists(), "the pinned installer never started")
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=20), 128 + signal.SIGTERM)
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+
 class PythonVersionTest(unittest.TestCase):
     def test_older_python_exits_2_with_setup_instructions(self) -> None:
         stderr = io.StringIO()
@@ -415,6 +484,20 @@ class PythonVersionTest(unittest.TestCase):
             code = bootstrap.run(["--harness", "zsh", "--lock-file", "/nonexistent"], {}, version_info=(3, 6, 0))
         self.assertEqual(code, 2)
         self.assertNotIn("usage", stderr.getvalue())
+
+    def test_verify_lock_runs_on_any_python_3(self) -> None:
+        """The pre-commit check is stdlib-only, so an older interpreter still guards the pin."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "agent-suite.lock"
+            lock.write_text(lock_text())
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                ok = bootstrap.run(["verify-lock", "--lock-file", str(lock)], {"HOME": tmp}, version_info=(3, 8))
+                lock.write_text(lock_text(revision="main"))
+                bad = bootstrap.run(["verify-lock", "--lock-file", str(lock)], {"HOME": tmp}, version_info=(3, 8))
+        self.assertEqual((ok, bad), (0, 1))
+        self.assertNotIn("is required", stderr.getvalue())
+        self.assertIn("revision must be", stderr.getvalue())
 
 
 if __name__ == "__main__":

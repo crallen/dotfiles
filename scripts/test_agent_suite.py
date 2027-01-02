@@ -710,9 +710,105 @@ def readme_block(first_line: str) -> str:
 
 
 SETTINGS_FROM_LIVE = "cp -p ~/.claude/settings.json claude/.claude/settings.json"
-SETTINGS_FROM_BACKUP = "backup=$(ls -t ~/.local/state/agent-suite/backups/"
+SETTINGS_FROM_BACKUP = 'backup=$(ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/agent-suite/backups/'
 REVERSAL = "~/.local/bin/agent-suite uninstall"
-PRESERVE = "mkdir -p -m 700 ~/backup"
+PRESERVE = "backup=$(mktemp -d ~/agent-suite-backup."
+FOLDED_ROOT = "pkg=codex/.codex root=~/.codex"
+RELOCATE_CLAUDE = "backup=$(mktemp -d ~/claude-entries."
+
+
+class RecoveryTest(RehearsalCase):
+    """The README's recovery procedures for the layouts the installer refuses, run verbatim."""
+
+    def test_folded_codex_root_recovers_through_the_readme_procedure(self) -> None:
+        self.m.transition()
+        package = self.m.root / "codex/.codex"
+        tracked = self.m.git("ls-files", "--", "codex/.codex").stdout
+        codex = self.m.home / ".codex"
+        codex.symlink_to(os.path.relpath(package, self.m.home))
+        runtime = {"auth.json": '{"token": "synthetic-not-a-secret"}\n', "config.toml": 'model = "synthetic"\n',
+                   "sessions/synthetic.jsonl": '{"synthetic": true}\n',
+                   "skills/my-codex-skill/SKILL.md": "---\nname: my-codex-skill\n---\nsynthetic\n"}
+        for rel, text in runtime.items():  # Codex writes through the fold, into the package
+            (codex / rel).parent.mkdir(parents=True, exist_ok=True)
+            (codex / rel).write_text(text)
+        before = self.m.snapshot()
+
+        refused = self.m.make("install", packages="codex t3code")
+
+        self.assertStoppedBeforeStowAndService(refused, before)
+        self.assertIn(".codex", refused.stdout + refused.stderr)
+        self.assertTrue(codex.is_symlink())
+
+        recovery = self.m.sh(readme_block(FOLDED_ROOT))
+
+        self.assertExit(recovery, 0)
+        self.assertEqual(recovery.stdout, "", "ignored runtime files remain in the package")
+        self.assertTrue(codex.is_dir() and not codex.is_symlink())
+        self.assertFalse((package / "auth.json").exists())
+        self.assertExit(self.m.make("install", packages=ALL_PACKAGES), 0)
+        self.assertSuiteInstalled(*HARNESSES)
+        for rel, text in runtime.items():
+            with self.subTest(runtime=rel):
+                self.assertFalse((codex / rel).is_symlink())
+                self.assertEqual((codex / rel).read_text(), text)
+        backups = list(self.m.home.glob("harness-backup.*"))
+        self.assertEqual(len(backups), 1, backups)
+        self.assertEqual((backups[0] / "auth.json").read_text(), runtime["auth.json"])
+        self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o700)
+        self.assertEqual(self.m.git("ls-files", "--", "codex/.codex").stdout, tracked)
+        self.assertEqual(self.m.git("log", "--all", "--format=", "--name-only", "--", "*auth.json").stdout, "")
+        self.assertExit(self.m.make("check", packages=ALL_PACKAGES), 0)
+
+    def test_claude_data_in_the_legacy_links_relocates_through_the_readme_procedure(self) -> None:
+        self.m.legacy_install()
+        suite = self.m.root / "agent-suite"
+        children = {"skills/synced/note.md": ("skills/synced/note.md", "synthetic synced skill\n"),
+                    "skills/my-own-skill/SKILL.md": ("skills/my-own-skill/SKILL.md",
+                                                     "---\nname: my-own-skill\n---\nsynthetic\n"),
+                    "platforms/claude/agents/my-agent.md": ("agents/my-agent.md", "synthetic personal agent\n")}
+        for rel, (_live, text) in children.items():
+            (suite / rel).parent.mkdir(parents=True, exist_ok=True)
+            (suite / rel).write_text(text)
+        self.m.transition()
+        self.assertFailed(self.m.make("install", packages=ALL_PACKAGES))
+
+        relocation = self.m.sh(readme_block(RELOCATE_CLAUDE))
+
+        self.assertExit(relocation, 0)
+        for name in ("synced", "my-own-skill", "my-agent.md"):
+            self.assertIn(name, relocation.stdout)
+        result = self.m.make("install", packages=ALL_PACKAGES)
+        self.assertExit(result, 0)
+        self.assertSuiteInstalled(*HARNESSES)
+        self.assertPersonalPreserved()
+        for rel, (live, text) in children.items():
+            with self.subTest(child=live):
+                path = self.m.home / ".claude" / live
+                self.assertFalse(path.is_symlink())
+                self.assertEqual(path.read_text(), text)
+                self.assertEqual((suite / rel).read_text(), text, "the checkout copy is left alone")
+        self.assertExit(self.m.make("check", packages=ALL_PACKAGES), 0)
+
+    def test_a_redirected_legacy_package_link_is_never_adopted(self) -> None:
+        self.m.legacy_install()
+        self.m.transition()
+        elsewhere = self.m.home / "elsewhere/CLAUDE.md"
+        elsewhere.parent.mkdir()
+        elsewhere.write_text("synthetic instructions outside the suite\n")
+        package_link = self.m.root / "claude/.claude/CLAUDE.md"
+        package_link.unlink()
+        package_link.symlink_to(elsewhere)
+        self.m.t3_log.unlink(missing_ok=True)
+        before = self.m.snapshot()
+
+        result = self.m.make("install", packages=ALL_PACKAGES)
+
+        self.assertStoppedBeforeStowAndService(result, before)
+        self.assertIn(".claude/CLAUDE.md", result.stdout + result.stderr)
+        self.assertEqual(elsewhere.read_text(), "synthetic instructions outside the suite\n")
+        self.assertEqual(os.path.realpath(self.m.home / ".claude/CLAUDE.md"), str(elsewhere))
+        self.assertNotIn("adopted", result.stdout + result.stderr)
 
 
 class ReversalTest(RehearsalCase):
@@ -810,6 +906,9 @@ class RelocationTest(RehearsalCase):
         (s / "README.md").write_text("synthetic stashed edit\n")
         self.m.git("stash", "--quiet", cwd=s)
         (s / "AGENTS.md").write_text("synthetic uncommitted edit\n")
+        (s / "staged-only.md").write_text("synthetic staged new file\n")
+        (s / "README.md").write_text("synthetic staged edit\n")
+        self.m.git("add", "staged-only.md", "README.md", cwd=s)
         (s / "scratch-notes.md").write_text("synthetic untracked work\n")
         (s / ".venv/lib").mkdir(parents=True)
         (s / ".venv/lib/runtime.txt").write_text("synthetic ignored runtime file\n")
@@ -833,8 +932,11 @@ class RelocationTest(RehearsalCase):
         result = self.m.sh(readme_block(PRESERVE), cwd=self.suite)
         self.assertExit(result, 0)
         self.assertEqual(result.stdout, "", "the copy is incomplete")
-        backup = self.m.home / "backup/agent-suite"
-        return backup
+        backups = sorted(self.m.home.glob("agent-suite-backup.*"))
+        self.assertEqual(len(backups), 1, backups)
+        self.assertIn(str(backups[0]), result.stderr)
+        self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o700)
+        return backups[0]
 
     def pull_through_retirement(self, recurse: str) -> dict[str, object]:
         self.m.git("config", "submodule.recurse", recurse)
@@ -858,8 +960,11 @@ class RelocationTest(RehearsalCase):
         self.assertEqual(self.m.git("rev-parse", "preserved-stash-0", cwd=backup).stdout,
                          self.m.git("rev-parse", "stash@{0}", cwd=self.suite).stdout)
         for rel in ("scratch-notes.md", "AGENTS.md", ".venv/lib/runtime.txt", "skills/synced/synced.md",
-                    "detached.txt", "skills/my-own-skill/SKILL.md"):
+                    "detached.txt", "skills/my-own-skill/SKILL.md", "staged-only.md", "README.md"):
             self.assertEqual((backup / rel).read_bytes(), (self.suite / rel).read_bytes(), rel)
+        staged = (backup / ".git/preserved-staged.patch").read_text()
+        self.assertIn("synthetic staged new file", staged)
+        self.assertIn("synthetic staged edit", staged)
 
     def test_local_work_survives_with_recursion_on(self) -> None:
         self.add_local_work()

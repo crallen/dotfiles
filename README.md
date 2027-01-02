@@ -4,27 +4,29 @@ Personal dotfiles managed with GNU Stow.
 
 ## Repo Layout
 
-Each top-level directory except `agent-suite/` is a Stow package whose contents
-mirror their path under `~`. The agents and skills are not stowed: the agent-suite
-installer installs them at the revision `agent-suite.lock` pins, and
-`scripts/bootstrap-agent-suite.py` is how Make reaches it.
+Each package directory mirrors its contents' path under `~`; `scripts/` holds the
+suite bootstrap and the tests, and `docs/` the specs. The agents and skills are not
+stowed or kept here: the agent-suite installer installs them at the revision
+`agent-suite.lock` pins, and `scripts/bootstrap-agent-suite.py` is how Make reaches
+it.
 
 | Package | Configures |
 |---|---|
-| `antigravity` | Nothing Stow links. Selecting it installs the suite for Antigravity (`~/.gemini/config/`) |
+| `antigravity` | No directory. Selecting it installs the suite for Antigravity (`~/.gemini/config/`) |
 | `claude` | Claude Code. Selecting it installs the suite for Claude Code; Stow links only personal content such as `output-styles/` |
-| `codex` | Nothing Stow links. Selecting it installs the suite for Codex (`~/.codex/`) |
+| `codex` | No directory. Selecting it installs the suite for Codex (`~/.codex/`) |
 | `ghostty` | Ghostty terminal |
 | `neovim` | Neovim, LazyVim-based |
 | `starship` | Starship prompt |
 | `tmux` | tmux |
 | `zsh` | zsh environment and interactive shell; `.zsh_secrets.example` seeds `~/.zsh_secrets` and is not stowed |
 
-`agent-suite/` is still a git submodule, and the `antigravity`, `claude` and `codex`
-packages still track their old links into it, so a machine that has not moved to
-the installer yet keeps working. Stow skips them, and the installer reads them only
-as evidence that the links they created in `~` are this repo's own, which it then
-adopts and replaces. The `Makefile` drives every operation.
+Older revisions kept the suite as a git submodule at `agent-suite/`, with links into
+it in the `antigravity`, `claude` and `codex` packages. This one tracks neither; the
+installer still recognizes the links those revisions left in `~` and adopts them (see
+[Moving a machine from the submodule](#moving-a-machine-from-the-submodule)).
+`.gitignore` keeps a leftover `agent-suite/` checkout out of Git. The `Makefile`
+drives every operation.
 
 ## Requirements
 
@@ -63,7 +65,7 @@ To stow only some packages on a given machine, list them in `packages.local` (on
 per line). It is gitignored — it describes the machine, not the repo — and a
 machine without one gets every package. `make install PACKAGES="codex zsh starship"`
 overrides it for one run. `antigravity`, `claude` and `codex` stay selectors even
-though Stow links nothing from `antigravity` and `codex`. Every name must be one of
+though `antigravity` and `codex` have no package directory. Every name must be one of
 the packages above; `make` stops on any other word.
 
 Because `.stowrc` sets `--target=~`, this will symlink:
@@ -101,10 +103,16 @@ installs its launcher at `~/.local/bin/agent-suite`.
 
 A machine set up by an older revision of this repo has Stow links from `~/.claude`,
 `~/.codex` and `~/.gemini/config` into the packages, and `~/.claude/settings.json`
-as a link to a gitignored file in the `claude` package. `make install` adopts all of
-it: the installer proves each link is one this repo created, replaces it with its
-own, and moves the settings into a private local file, keeping a backup under
-`~/.local/state/agent-suite/backups/`. To preview that without changing any harness,
+as a link to a gitignored file in the `claude` package. Migrate it before it pulls
+this revision, in the order
+[Before the pull that retires the submodule](#before-the-pull-that-retires-the-submodule)
+gives, while the package links still prove the links in `~`. After a plain pull
+those package links are gone, so the links in `~` dangle.
+`make install` adopts them anyway: the installer proves each one is a link this repo
+created from its literal legacy path, replaces it with its own, and moves the
+settings into a private local file, keeping a backup under
+`~/.local/state/agent-suite/backups/`. The one exception is `~/.claude/skills` and
+`~/.claude/agents`, below. To preview that without changing any harness,
 run `python3 scripts/bootstrap-agent-suite.py install --harness claude -- --dry-run`,
 with a `--harness` for each harness the machine uses. The preview still stores the
 pinned version under `~/.local/share/agent-suite`. The installer refuses two
@@ -123,31 +131,35 @@ the link. To recover:
 
    ```sh
    pkg=codex/.codex root=~/.codex
-   backup=$(mktemp -d ~/harness-backup.XXXXXX)
-   cp -a "$pkg"/. "$backup"/ && chmod 700 "$backup"
-   unlink "$root"
-   mkdir "$root"
-   cp -a "$backup"/. "$root"/
-   git ls-files -- "$pkg" | while IFS= read -r tracked; do rm -f "$root/${tracked#"$pkg"/}"; done
-   git clean -qfdX -- "$pkg"
+   backup=$(mktemp -d ~/harness-backup.XXXXXX) &&
+   cp -a "$pkg"/. "$backup"/ && chmod 700 "$backup" &&
+   unlink "$root" && mkdir "$root" &&
+   cp -a "$backup"/. "$root"/ &&
+   git ls-files -- "$pkg" | while IFS= read -r tracked; do rm -f "$root/${tracked#"$pkg"/}"; done &&
+   git clean -qfdX -- "$pkg" &&
    git clean --dry-run -dX -- "$pkg"
    ```
 
    This keeps a private copy of the package in `$backup`, replaces the root link with
    a real directory holding everything the harness wrote (runtime configuration,
    sessions, credentials, personal skills) minus the suite's tracked entries, which
-   the installer creates, then removes the ignored runtime files from the package so
-   Stow can never link them again. The last line prints nothing once none are left;
-   `git status -- "$pkg"` shows any untracked personal content still there to commit
-   or move.
+   the installer creates, then removes the ignored files from the package so Stow
+   can never link them again. It stops at the first step that fails. The last line
+   prints nothing once none are left. `codex/.codex` and `antigravity/.gemini` are
+   ignored whole, so that removes everything in them, personal content included;
+   `$root` and `$backup` still hold it. In `claude/.claude`, where only runtime files
+   are ignored, `git status -- "$pkg"` shows any personal content still there
+   (`output-styles/`) to commit or move.
 3. Run `make install` again, and delete `$backup` once the harness works.
 
-**Claude skills or agents written into the old link.** Before the installer,
-`~/.claude/skills` and `~/.claude/agents` were links into the submodule, so anything
-Claude itself saved there (`synced/`, `.trash/`, a skill you created) landed inside
-the `agent-suite/` checkout. The installer counts as the suite's only what the
-checkout's committed `HEAD` tracks, and stops if anything else is there, naming it.
-To relocate it:
+**Claude skills and agents.** Before the installer, `~/.claude/skills` and
+`~/.claude/agents` were links into the submodule, so anything Claude itself saved
+there (`synced/`, `.trash/`, a skill you created) landed inside the `agent-suite/`
+checkout. The installer counts as the suite's only what the checkout's committed
+`HEAD` tracks, which it can check only while the links still resolve. Once they
+dangle it cannot tell what they held, so `make install` stops, naming the residual
+`agent-suite/skills` and `agent-suite/platforms/claude/agents` paths, and changes
+nothing for any harness until both are moved. To relocate them:
 
 1. Quit Claude Code.
 2. From the dotfiles checkout, copy every entry the checkout does not track into a
@@ -156,34 +168,40 @@ To relocate it:
    installer links them.
 
    ```sh
-   backup=$(mktemp -d ~/claude-entries.XXXXXX)
-   git -C agent-suite status --porcelain --ignored --untracked-files=normal -- skills platforms/claude/agents |
-     sed -n 's/^[?!][?!] //p' | while IFS= read -r path; do
+   (
+     set -e
+     backup=$(mktemp -d ~/claude-entries.XXXXXX)
+     echo "copying into $backup" >&2
+     untracked=$(git -C agent-suite status --porcelain --ignored --untracked-files=normal -- skills platforms/claude/agents)
+     printf '%s\n' "$untracked" | sed -n 's/^[?!][?!] //p' | while IFS= read -r path; do
        mkdir -p "$backup/$(dirname "$path")"
        cp -a "agent-suite/$path" "$backup/$path"
      done
-   for entry in skills agents; do
-     if [ "$entry" = skills ]; then from=skills; else from=platforms/claude/agents; fi
-     mv ~/.claude/"$entry" "$backup/$entry.link"
-     mkdir ~/.claude/"$entry"
-     if [ -d "$backup/$from" ]; then cp -a "$backup/$from"/. ~/.claude/"$entry"/; fi
-   done
-   ls -A ~/.claude/skills ~/.claude/agents
+     for entry in skills agents; do
+       if [ "$entry" = skills ]; then from=skills; else from=platforms/claude/agents; fi
+       mv ~/.claude/"$entry" "$backup/$entry.link"
+       mkdir ~/.claude/"$entry"
+       if [ -d "$backup/$from" ]; then cp -a "$backup/$from"/. ~/.claude/"$entry"/; fi
+     done
+     ls -A ~/.claude/skills ~/.claude/agents
+   )
    ```
 
-3. Check the restored files the last line lists, then run `make install` again.
+   The block runs in a subshell that stops at the first failing command, and prints
+   the directory it copies into.
+3. Check the restored files the last line lists, then run `make install` again, or
+   the block that stopped, if you are migrating before the pull.
 
-If the links already dangle, because the package no longer holds the intermediate
-link, the installer cannot follow them and stops the same way, even though the
-residual `agent-suite/` checkout still holds the data. Recover the entries from
-`agent-suite/skills` and `agent-suite/platforms/claude/agents` by hand, or from a
-backup, then move the dangling links aside.
+The block reads the untracked entries from the residual `agent-suite/` checkout. If
+that checkout is gone, recover them from a backup instead, then move the two links
+aside and create the directories by hand.
 
 ### Before the pull that retires the submodule
 
-A later revision of this repo stops tracking `agent-suite/`. That pull must leave the
-checkout alone, and any work kept only there depends on this repo's `.git/modules`,
-so before pulling it:
+This revision stops tracking `agent-suite/`. On a machine still on an older one, the
+pull that brings it must leave the checkout alone, any work kept only there
+depends on this repo's `.git/modules`, and the migration is safest before the pull,
+while the package links still prove the links in `~`. So, before pulling:
 
 1. In `agent-suite/`, run `git status` and `git rev-parse --absolute-git-dir`, and
    look at local branches (`git branch -vv`), stashes (`git stash list`), other
@@ -194,19 +212,24 @@ so before pulling it:
    `~/.local/share/agent-suite`. From inside `agent-suite/`:
 
    ```sh
-   backup=$(mktemp -d ~/agent-suite-backup.XXXXXX)
-   echo "copying into $backup" >&2
-   git clone --quiet --no-local . "$backup"
-   git push --quiet "$backup" 'refs/heads/*:refs/heads/*' HEAD:refs/heads/preserved-head
-   n=0; while git rev-parse --quiet --verify "stash@{$n}" >/dev/null; do
-     git push --quiet "$backup" "stash@{$n}:refs/heads/preserved-stash-$n"; n=$((n + 1)); done
-   git -C "$backup" checkout --quiet --detach preserved-head
-   git diff --cached --binary > "$backup/.git/preserved-staged.patch"
-   { git diff -z --name-only --diff-filter=d HEAD; git ls-files -z --others; } |
-     tar --null -T - -cf - | tar -xf - -C "$backup"
-   diff -rq --exclude=.git . "$backup"
-   for ref in $(git for-each-ref --format='%(refname:short)' refs/heads); do
-     [ "$(git rev-parse "$ref")" = "$(git -C "$backup" rev-parse "$ref")" ] || echo "MISSING $ref"; done
+   (
+     set -e
+     backup=$(mktemp -d ~/agent-suite-backup.XXXXXX)
+     echo "copying into $backup" >&2
+     git clone --quiet --no-local . "$backup"
+     git push --quiet "$backup" 'refs/heads/*:refs/heads/*' HEAD:refs/heads/preserved-head
+     n=0; while git rev-parse --quiet --verify "stash@{$n}" >/dev/null; do
+       git push --quiet "$backup" "stash@{$n}:refs/heads/preserved-stash-$n"; n=$((n + 1)); done
+     git -C "$backup" checkout --quiet --detach preserved-head
+     git diff --cached --binary > "$backup/.git/preserved-staged.patch"
+     { git diff -z --name-only --diff-filter=d HEAD; git ls-files -z --others; } |
+       tar --null -T - -cf - | tar -xf - -C "$backup"
+     diff -rq --exclude=.git . "$backup"
+     missing=0
+     for ref in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+       [ "$(git rev-parse "$ref")" = "$(git -C "$backup" rev-parse "$ref")" ] || { echo "MISSING $ref"; missing=1; }; done
+     [ "$missing" = 0 ]
+   )
    ```
 
    The copy goes into a new private directory whose name the block prints. The
@@ -214,14 +237,58 @@ so before pulling it:
    checked-out commit as `preserved-head` (a detached one included), each stash as
    `preserved-stash-<n>`, the staged changes as `.git/preserved-staged.patch`, and
    the untracked, ignored, staged and unstaged files, which stay out of its
-   history. `diff` and the last loop print nothing when the copy is complete; if
-   either prints anything, or another worktree holds work, stop and preserve it by
+   history. The block runs in a subshell that stops at the first failing command.
+   `diff` and the last loop print nothing when the copy is complete; if the block
+   fails or prints anything, or another worktree holds work, stop and preserve it by
    hand. Point any development override at the copy
    (`agent-suite dev enable <harness> --source <the printed directory>`).
-3. Pull with recursion off:
-   `git -c submodule.recurse=false pull --no-recurse-submodules`.
+3. From the dotfiles checkout, migrate, then pull with recursion off. Each block
+   below stops at its first failing step, before it pulls; fix what it reports and
+   run the same block again. The preferred order installs at the transitional
+   revision, the last one that tracks both the submodule and `agent-suite.lock`,
+   where the package links still prove every link in `~`, and only then pulls:
+
+   ```sh
+   git fetch --quiet --no-recurse-submodules origin main &&
+   retired=$(git log -1 --format=%H FETCH_HEAD -- .gitmodules) &&
+   git cat-file -e "$retired^:agent-suite.lock" &&
+   git -c submodule.recurse=false checkout --quiet --detach "$retired^" &&
+   make install &&
+   git -c submodule.recurse=false checkout --quiet main &&
+   git -c submodule.recurse=false pull --quiet --no-recurse-submodules --ff-only origin main &&
+   make install
+   ```
+
+   `git cat-file` fails when `main` holds no such revision, for instance when both
+   were squashed into one commit. Then run `main`'s installer from the legacy
+   checkout instead, while its links still resolve, and pull only once it succeeds,
+   with a `--harness` for each harness the machine uses:
+
+   ```sh
+   forward=$(mktemp -d) &&
+   git fetch --quiet --no-recurse-submodules origin main &&
+   git show FETCH_HEAD:scripts/bootstrap-agent-suite.py > "$forward/bootstrap-agent-suite.py" &&
+   git show FETCH_HEAD:agent-suite.lock > "$forward/agent-suite.lock" &&
+   test -s "$forward/bootstrap-agent-suite.py" && test -s "$forward/agent-suite.lock" &&
+   python3 -I "$forward/bootstrap-agent-suite.py" install --harness claude --harness codex --harness antigravity \
+     --dotfiles-root "$PWD" --lock-file "$forward/agent-suite.lock" &&
+   git -c submodule.recurse=false checkout --quiet main &&
+   git -c submodule.recurse=false pull --quiet --no-recurse-submodules --ff-only origin main &&
+   rm -rf "$forward" &&
+   make install
+   ```
+
+   If either block stops naming `~/.claude/skills` or `~/.claude/agents`, move
+   them as [Claude skills and agents](#moving-a-machine-from-the-submodule)
+   describes (its block works here too), then run the same block again.
 4. Leave whatever remains in `agent-suite/` and `.git/modules/agent-suite` alone.
-   Check it against your copy and remove it yourself only when you are sure.
+   `.gitignore` keeps the checkout out of Git. Check it against your copy and
+   remove it yourself only when you are sure; `make install` no longer needs it
+   once the Claude links above are moved.
+
+For further work on the suite, clone it on its own
+(`git clone https://github.com/crallen/agent-suite.git`) or use the copy, and follow
+its README; `agent-suite dev enable` points a harness at that clone.
 
 ### Returning to the legacy Stow layout
 
@@ -232,15 +299,16 @@ keeping any edits made since the migration. From the dotfiles checkout, copy the
 live file:
 
 ```sh
-cp -p ~/.claude/settings.json claude/.claude/settings.json
+cp -p ~/.claude/settings.json claude/.claude/settings.json &&
 cmp ~/.claude/settings.json claude/.claude/settings.json
 ```
 
 or, when the live file is gone, the newest backup the installer kept:
 
 ```sh
-backup=$(ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/agent-suite/backups/*/settings.json | head -n 1)
-cp -p "$backup" claude/.claude/settings.json
+backup=$(ls -t "${XDG_STATE_HOME:-$HOME/.local/state}"/agent-suite/backups/*/settings.json | head -n 1) &&
+test -n "$backup" &&
+cp -p "$backup" claude/.claude/settings.json &&
 cmp "$backup" claude/.claude/settings.json
 ```
 
@@ -250,19 +318,23 @@ the machine uses, link the settings back to the package and check it, then check
 out the legacy revision with recursion off and let its Makefile restow:
 
 ```sh
-~/.local/bin/agent-suite uninstall --harness claude --harness codex --harness antigravity
-rm -f ~/.claude/settings.json
-ln -s ../dotfiles/claude/.claude/settings.json ~/.claude/settings.json
-cmp ~/.claude/settings.json claude/.claude/settings.json
-git -c submodule.recurse=false checkout --quiet --detach b171aa2
+~/.local/bin/agent-suite uninstall --harness claude --harness codex --harness antigravity &&
+rm -f ~/.claude/settings.json &&
+ln -s ../dotfiles/claude/.claude/settings.json ~/.claude/settings.json &&
+cmp ~/.claude/settings.json claude/.claude/settings.json &&
+git -c submodule.recurse=false checkout --quiet --detach b171aa2 &&
 make install && make relink
 ```
 
 The relative link assumes the checkout is `~/dotfiles`; adjust it otherwise, since
-Stow ignores absolute links. Run the steps one at a time and stop at the first
-failure. The installed launcher and versions stay in `~/.local` unused; the
-installer's README describes removing them. Switching back to `main` and running
-`make install` migrates the machine again.
+Stow ignores absolute links. Each block stops at its first failing step; run the
+next only when the one before it succeeded. The installed launcher and versions
+stay in `~/.local` unused; the installer's README describes removing them.
+
+To migrate again, run the second block of step 3 in
+[Before the pull that retires the submodule](#before-the-pull-that-retires-the-submodule):
+`main`'s installer adopts the legacy links while the legacy revision still holds the
+package links that prove them, and only then does the block switch back to `main`.
 
 ## What lives here
 
@@ -270,10 +342,10 @@ installer's README describes removing them. Switching back to `main` and running
 
 Selecting `antigravity` installs the suite into `~/.gemini/config/`: `AGENTS.md`,
 `skills`, and the `hooks.json` and `hooks/` guards mirroring Claude's secret-file deny
-list and Markdown file-tree check. Stow links nothing from the package, which still
-tracks the old links into `agent-suite/` until the submodule is retired. Runtime files
+list and Markdown file-tree check. There is no package directory. Runtime files
 (`config.json`, `mcp_config.json`, `antigravity-cli/settings.json`) stay unmanaged, and
-`.gitignore` keeps them out of the package in case `~/.gemini` was ever folded into it.
+`.gitignore` keeps `antigravity/.gemini/` out of Git in case `~/.gemini` was ever
+folded into it.
 
 ### `claude`
 
@@ -295,8 +367,9 @@ defaults too), and Make stows this package with `--no-folding` into a real
 
 Selecting `codex` installs the suite into `~/.codex/`: its own `AGENTS.md` and one
 link per shared skill in `skills/`, beside Codex's bundled `.system` skills and any of
-your own. `config.toml` and the rest of Codex's runtime state stay unmanaged. Stow
-links nothing from the package.
+your own. `config.toml` and the rest of Codex's runtime state stay unmanaged. There
+is no package directory, and `.gitignore` keeps `codex/.codex/` out of Git in case
+`~/.codex` was ever folded into it.
 
 ### `ghostty`
 
@@ -446,9 +519,10 @@ The agent suite's attribution lives with the suite, in
 - Editing an already-symlinked file is live — reload the affected app, nothing else.
 - Adding, deleting, or renaming a file in a package needs `stow --restow <package>`
   (`make relink` for `claude`).
-- Suite changes belong in [agent-suite](https://github.com/crallen/agent-suite); a
-  machine picks them up with `make update`, and `agent-suite dev enable <harness>
-  --source <checkout>` runs one harness from a working checkout.
+- Suite changes belong in [agent-suite](https://github.com/crallen/agent-suite), made
+  in its own clone; a machine picks them up with `make update` once they merge, and
+  `agent-suite dev enable <harness> --source <clone>` runs one harness from that
+  clone meanwhile.
 
 ## License
 
